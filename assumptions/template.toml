@@ -23,6 +23,9 @@ source = "Guidance, consensus or your own research"
 
 [operations]
 ebit_margin_target = 0.30      # reached in the final forecast year
+# tax_rate, d_and_a_pct_revenue and capex_pct_revenue are optional: delete a line to use
+# the 3-year historical average instead (the output says which source each value came from).
+# If the historical tax rate is outside 0%-40%, a 25% marginal rate is used instead.
 tax_rate = 0.18
 d_and_a_pct_revenue = 0.03     # D&A as a share of revenue
 # Reinvestment: choose ONE of these two ways.
@@ -31,7 +34,8 @@ d_and_a_pct_revenue = 0.03     # D&A as a share of revenue
 #     so take it from the matching line of roic.py. Capex and working capital are then not used.
 # sales_to_capital = 1.5
 # (b) Or set capex and working capital directly:
-capex_pct_revenue = 0.04       # usually at or above D&A, since growth needs reinvestment
+capex_pct_revenue = 0.04       # usually at or above D&A, since growth needs reinvestment;
+                               # optional, see above (working capital has no historical default)
 nwc_pct_revenue_change = 0.10  # working capital needed per dollar of extra revenue
 # Optional: treat R&D as investment rather than expense (Damodaran's approach).
 # R&D is part of operating costs, so if you raise it, ask whether the EBIT margin should fall.

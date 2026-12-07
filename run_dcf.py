@@ -16,8 +16,9 @@ import pandas as pd
 
 import db
 import market_data
-from dcf import (DCFInputs, calculate_wacc, growth_path, historical_references,
-                 implied_growth, sanity_checks, sensitivity, validate_assumptions, value)
+from dcf import (MARGINAL_TAX_RATE, DCFInputs, calculate_wacc, fallback_tax_rate, growth_path,
+                 historical_references, implied_growth, sanity_checks, sensitivity,
+                 validate_assumptions, value)
 from metrics import add_derived_metrics, balance_sheet_bridge, is_financial
 
 
@@ -49,6 +50,15 @@ def use_or_fetch(assumed, fetch, label, ticker):
         sys.exit(f"Could not fetch {label} ({error}). Set it in assumptions/{ticker}.toml instead.")
 
 
+def use_or_history(assumed, historical, key, path):
+    """Use the value set in the assumptions file, or the 3-year historical average."""
+    if assumed is not None:
+        return assumed, "set in assumptions file"
+    if math.isnan(historical):
+        sys.exit(f"Not enough history to estimate {key}. Set it in {path} instead.")
+    return historical, "3-year historical average"
+
+
 # ---------- Load assumptions and data ----------
 ticker = sys.argv[1].upper() if len(sys.argv) > 1 else "AAPL"
 # An optional second argument picks another assumptions file, e.g. a bull case.
@@ -76,6 +86,24 @@ if price is None or shares is None:
 
 latest = history.iloc[-1]
 growth, ops, rates = a["growth"], a["operations"], a["discount_rate"]
+ref = historical_references(history)
+
+# ---------- Operating assumptions left out of the file: use history ----------
+tax_rate, tax_source = use_or_history(ops.get("tax_rate"), ref["tax_rate"], "tax_rate", path)
+historical_tax_rate = None  # set only when the tax rate comes from history
+if "tax_rate" not in ops:
+    historical_tax_rate = tax_rate
+    tax_rate = fallback_tax_rate(historical_tax_rate)
+    if tax_rate != historical_tax_rate:
+        tax_source = (f"{MARGINAL_TAX_RATE:.0%} marginal rate, because the 3-year historical "
+                      f"average ({historical_tax_rate:.1%}) is outside 0%-40%")
+d_and_a_pct, d_and_a_source = use_or_history(
+    ops.get("d_and_a_pct_revenue"), ref["d_and_a_pct"], "d_and_a_pct_revenue", path)
+if "sales_to_capital" in ops:
+    capex_pct = 0.0  # not used: reinvestment comes from sales-to-capital
+else:
+    capex_pct, capex_source = use_or_history(
+        ops.get("capex_pct_revenue"), ref["capex_pct"], "capex_pct_revenue", path)
 
 # ---------- Discount rate ----------
 risk_free, risk_free_source = use_or_fetch(
@@ -94,7 +122,7 @@ items, missing = balance_sheet_bridge(latest)
 debt = items["long_term_debt"] + items["short_term_debt"] + items["finance_lease_liabilities"]
 market_cap = price["close"] * shares["value"]
 w = calculate_wacc(risk_free, beta, rates["equity_risk_premium"], cost_of_debt,
-                   ops["tax_rate"], market_cap, debt)
+                   tax_rate, market_cap, debt)
 
 # ---------- Run the model ----------
 rnd_pct = ops.get("rnd_pct_revenue")  # None means R&D is expensed, not capitalized
@@ -111,9 +139,9 @@ inputs = DCFInputs(
     base_year_end=history.index[-1],
     growth_rates=growth_path(growth["near_term"], growth["terminal"], a["horizon_years"]),
     ebit_margin_target=ops["ebit_margin_target"],
-    tax_rate=ops["tax_rate"],
-    d_and_a_pct=ops["d_and_a_pct_revenue"],
-    capex_pct=ops.get("capex_pct_revenue", 0.0),
+    tax_rate=tax_rate,
+    d_and_a_pct=d_and_a_pct,
+    capex_pct=capex_pct,
     nwc_pct=ops.get("nwc_pct_revenue_change", 0.0),
     wacc=w["wacc"],
     terminal_growth=growth["terminal"],
@@ -130,7 +158,6 @@ try:
     result = value(inputs)
 except ValueError as error:
     sys.exit(str(error))
-ref = historical_references(history)
 
 # ---------- Print ----------
 print(f"{company['name']}: DCF valuation")
@@ -145,10 +172,14 @@ if "sales_to_capital" in ops:
     reinvestment_text = (f"reinvestment = extra revenue / {ops['sales_to_capital']:.2f} "
                          f"(sales-to-capital, {basis})")
 else:
-    reinvestment_text = (f"capex {pct(ops['capex_pct_revenue'])} of revenue, working capital "
+    reinvestment_text = (f"capex {pct(capex_pct)} of revenue, working capital "
                          f"{pct(ops['nwc_pct_revenue_change'])} of revenue increase")
-print(f"  Operations   EBIT margin to {pct(ops['ebit_margin_target'])}, tax {pct(ops['tax_rate'])}, "
-      f"D&A {pct(ops['d_and_a_pct_revenue'])}, {reinvestment_text}")
+print(f"  Operations   EBIT margin to {pct(ops['ebit_margin_target'])}, tax {pct(tax_rate)}, "
+      f"D&A {pct(d_and_a_pct)}, {reinvestment_text}")
+print(f"               Tax rate {pct(tax_rate)}: {tax_source}")
+print(f"               D&A {pct(d_and_a_pct)} of revenue: {d_and_a_source}")
+if "sales_to_capital" not in ops:
+    print(f"               Capex {pct(capex_pct)} of revenue: {capex_source}")
 if rnd_pct is not None:
     print(f"               R&D {pct(rnd_pct)} of revenue, capitalized over {rnd_life} years")
 else:
@@ -235,7 +266,7 @@ else:
           f"for {a['horizon_years']} years,")
     print("  keeping your margin, reinvestment and terminal assumptions.")
 
-warnings = sanity_checks(inputs, result, risk_free)
+warnings = sanity_checks(inputs, result, risk_free, historical_tax_rate)
 if missing:
     warnings.append(f"No balance sheet data found, counted as 0: {', '.join(missing)}")
 if warnings:

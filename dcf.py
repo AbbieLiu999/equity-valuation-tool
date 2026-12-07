@@ -13,9 +13,26 @@ from metrics import (add_return_metrics, balance_sheet_bridge, incremental_roic,
 
 REQUIRED_KEYS = {
     "growth": ["near_term", "terminal", "terminal_roic"],
-    "operations": ["ebit_margin_target", "tax_rate", "d_and_a_pct_revenue"],
+    # tax_rate, d_and_a_pct_revenue and capex_pct_revenue are optional:
+    # when left out, run_dcf.py uses the 3-year historical averages.
+    "operations": ["ebit_margin_target"],
     "discount_rate": ["equity_risk_premium"],
 }
+
+# Used instead of the historical average tax rate when that average is implausible
+# (e.g. distorted by a loss year or a one-off tax charge).
+MARGINAL_TAX_RATE = 0.25
+PLAUSIBLE_TAX_RANGE = (0.0, 0.40)
+
+
+def tax_rate_is_plausible(rate):
+    low, high = PLAUSIBLE_TAX_RANGE
+    return low <= rate <= high
+
+
+def fallback_tax_rate(historical):
+    """The historical average tax rate, or the marginal rate if the average is outside 0%-40%."""
+    return historical if tax_rate_is_plausible(historical) else MARGINAL_TAX_RATE
 
 
 @dataclass
@@ -55,11 +72,12 @@ def validate_assumptions(a):
         for key in keys:
             if key not in a.get(section, {}):
                 problems.append(f"missing {key} in [{section}]")
-    # Reinvestment comes either from sales-to-capital, or from capex and working capital.
-    if "sales_to_capital" not in a.get("operations", {}):
-        for key in ("capex_pct_revenue", "nwc_pct_revenue_change"):
-            if key not in a.get("operations", {}):
-                problems.append(f"missing {key} in [operations] (or set sales_to_capital instead)")
+    # Reinvestment comes either from sales-to-capital, or from capex and working capital
+    # (capex falls back to its historical average, working capital has no fallback).
+    operations = a.get("operations", {})
+    if "sales_to_capital" not in operations and "nwc_pct_revenue_change" not in operations:
+        problems.append("missing nwc_pct_revenue_change in [operations] "
+                        "(or set sales_to_capital instead)")
     discount_rate = a.get("discount_rate", {})
     if "credit_rating" not in discount_rate and "pretax_cost_of_debt" not in discount_rate:
         problems.append("[discount_rate] needs either credit_rating or pretax_cost_of_debt")
@@ -329,19 +347,32 @@ def historical_references(history, years=3):
     }
 
 
-def sanity_checks(inputs, result, risk_free_rate):
-    """Warnings about assumptions that are allowed but worth a second look."""
+def sanity_checks(inputs, result, risk_free_rate, historical_tax_rate=None):
+    """Warnings about assumptions that are allowed but worth a second look.
+
+    historical_tax_rate: the 3-year average tax rate, passed only when the assumptions file
+    left tax_rate out, so the model fell back on history.
+    """
     warnings = []
     forecast = result["forecast"]
+    if historical_tax_rate is not None and not tax_rate_is_plausible(historical_tax_rate):
+        low, high = PLAUSIBLE_TAX_RANGE
+        warnings.append(
+            f"The 3-year historical tax rate ({historical_tax_rate:.1%}) is outside {low:.0%}-{high:.0%}, "
+            f"probably distorted by losses or one-off items, so the {MARGINAL_TAX_RATE:.0%} marginal "
+            "tax rate was used instead. Set tax_rate in the assumptions file to override."
+        )
     if inputs.sales_to_capital is not None:
         if "net_capex_and_wc" in forecast and (forecast["net_capex_and_wc"] < 0).any():
             warnings.append(
                 "Sales-to-capital implies less reinvestment than net R&D alone in some years, "
                 "so capex would have to fall below D&A. Consider a lower sales_to_capital."
             )
-    elif inputs.capex_pct < inputs.d_and_a_pct:
+    elif inputs.capex_pct < inputs.d_and_a_pct and any(g > 0 for g in inputs.growth_rates):
         warnings.append(
-            "During the forecast, capex is below D&A, so the asset base shrinks while revenue grows."
+            f"Revenue grows during the forecast but capex ({inputs.capex_pct:.1%} of revenue) is below "
+            f"D&A ({inputs.d_and_a_pct:.1%}), so the asset base shrinks while revenue grows. "
+            "Reinvestment may be too low to support the growth."
         )
     if inputs.terminal_roic > inputs.wacc:
         warnings.append(

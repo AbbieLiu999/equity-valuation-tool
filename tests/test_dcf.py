@@ -109,15 +109,43 @@ def test_percent_typed_instead_of_decimal_is_caught():
 
 def test_missing_assumption_is_caught():
     a = make_assumptions()
-    del a["operations"]["capex_pct_revenue"]
-    with pytest.raises(ValueError, match="capex_pct_revenue"):
+    del a["operations"]["nwc_pct_revenue_change"]
+    with pytest.raises(ValueError, match="nwc_pct_revenue_change"):
         validate_assumptions(a)
+
+
+def test_ratios_with_a_historical_fallback_are_optional():
+    a = make_assumptions()
+    for key in ("tax_rate", "d_and_a_pct_revenue", "capex_pct_revenue"):
+        del a["operations"][key]
+    validate_assumptions(a)  # no error: run_dcf.py uses the 3-year historical averages
 
 
 def test_sanity_checks_flag_capex_below_d_and_a():
     inputs = make_inputs(capex_pct=0.02, d_and_a_pct=0.05)
     warnings = sanity_checks(inputs, value(inputs), risk_free_rate=0.04)
-    assert any("capex is below D&A" in w for w in warnings)
+    assert any("Reinvestment may be too low" in w for w in warnings)
+
+
+def test_capex_below_d_and_a_is_fine_when_revenue_shrinks():
+    inputs = make_inputs(capex_pct=0.02, d_and_a_pct=0.05, growth_rates=[-0.05, -0.03, -0.02])
+    warnings = sanity_checks(inputs, value(inputs), risk_free_rate=0.04)
+    assert not any("Reinvestment may be too low" in w for w in warnings)
+
+
+def test_implausible_historical_tax_rate_falls_back_to_marginal_rate():
+    from dcf import MARGINAL_TAX_RATE, fallback_tax_rate
+    assert fallback_tax_rate(0.18) == 0.18
+    assert fallback_tax_rate(-0.05) == MARGINAL_TAX_RATE
+    assert fallback_tax_rate(0.55) == MARGINAL_TAX_RATE
+    inputs = make_inputs()
+    result = value(inputs)
+    warnings = sanity_checks(inputs, result, risk_free_rate=0.04, historical_tax_rate=0.55)
+    assert any("marginal" in w for w in warnings)
+    # No warning when the tax rate was set in the file, or the history is plausible.
+    for historical in (None, 0.18):
+        warnings = sanity_checks(inputs, result, risk_free_rate=0.04, historical_tax_rate=historical)
+        assert not any("marginal" in w for w in warnings)
 
 
 def test_higher_return_on_new_capital_means_less_reinvestment_and_more_value():
