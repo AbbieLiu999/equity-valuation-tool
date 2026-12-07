@@ -61,3 +61,12 @@ source = "Where the equity risk premium comes from"
 # risk_free_rate = 0.043       # 10-year Treasury yield (from FRED)
 # beta = 1.1                   # from yfinance
 # pretax_cost_of_debt = 0.048  # otherwise risk-free rate + the spread for the rating
+
+# Optional: non-operating investments (equity-method and other long-term, mostly strategic,
+# investments). They aren't in the cash flows or the EV bridge, so by default they add nothing.
+# run_dcf.py lists their book values under the valuation. To add them to equity value, set the
+# value you believe in, in USD billions (book value, a market value, or a haircut), and say why.
+# The two book values can overlap, so check the 10-K before adding them up.
+# [balance_sheet]
+# non_operating_investments_value = 37.8
+# source = "Equity investments at book value from the 10-K balance sheet"

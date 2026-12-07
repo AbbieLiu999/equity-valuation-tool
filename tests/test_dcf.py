@@ -363,3 +363,23 @@ def test_sensitivity_return_on_new_capital_can_follow_each_rows_wacc():
         result = value(replace(inputs, terminal_growth=growth))
         final_nopat = result["forecast"]["nopat_adjusted"].iloc[-1]
         assert math.isclose(result["terminal_value"], final_nopat * (1 + growth) / inputs.wacc)
+
+
+# ---------- Non-operating investments ----------
+
+def test_non_operating_investments_value_is_optional_and_checked():
+    validate_assumptions(make_assumptions())  # no [balance_sheet] section: nothing added
+    a = make_assumptions()
+    a["balance_sheet"] = {"non_operating_investments_value": 37.8}
+    validate_assumptions(a)
+    for bad in (-1, "37.8", 37_800_000_000):  # negative, text, raw dollars instead of billions
+        a["balance_sheet"]["non_operating_investments_value"] = bad
+        with pytest.raises(ValueError, match="non_operating_investments_value"):
+            validate_assumptions(a)
+
+
+def test_non_operating_investments_add_to_equity_value_one_for_one():
+    base = value(make_inputs())
+    added = value(make_inputs(net_claims=-20.0 - 15.0))  # what run_dcf.py does with 15 added
+    assert math.isclose(added["equity_value"] - base["equity_value"], 15.0)
+    assert math.isclose(added["enterprise_value"], base["enterprise_value"])

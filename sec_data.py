@@ -51,6 +51,10 @@ METRIC_TAGS = {
     # Parent shareholders' equity only; minority interest is added separately, so years
     # can't mix tags that include it with tags that don't.
     "total_equity": ["StockholdersEquity"],
+    # Non-operating investments, shown at book value but not added to equity value by default.
+    # They can overlap: LongTermInvestments may include equity-method stakes (check the 10-K).
+    "equity_method_investments": ["EquityMethodInvestments"],
+    "other_long_term_investments": ["LongTermInvestments"],
     # Interest expense only: not cash paid (InterestPaid), not costs that include capitalized
     # interest (InterestCostsIncurred), and not net figures that include interest income.
     # Apple stopped tagging interest expense after FY2023, so it has none of these since then.

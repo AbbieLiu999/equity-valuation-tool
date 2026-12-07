@@ -172,6 +172,15 @@ def validate_assumptions(a):
             problems.append("terminal_roic must be above terminal growth, "
                             "otherwise growth would need all cash flow or more to be reinvested")
 
+    # Optional: value of non-operating investments to add to equity value, in USD billions.
+    value_ = a.get("balance_sheet", {}).get("non_operating_investments_value")
+    if value_ is not None:
+        if isinstance(value_, bool) or not isinstance(value_, (int, float)) or value_ < 0:
+            problems.append("non_operating_investments_value must be a number of USD billions, 0 or more")
+        elif value_ >= 10_000:
+            problems.append(f"non_operating_investments_value is {value_}; it is in USD billions, "
+                            "e.g. 37.8 for $37.8 billion")
+
     if problems:
         raise ValueError("Problems in the assumptions file:\n  - " + "\n  - ".join(problems))
 

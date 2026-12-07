@@ -6,7 +6,8 @@ import math
 import sys
 
 import db
-from metrics import add_derived_metrics, calculate_valuation, is_financial
+from metrics import (NON_OPERATING_LABELS, add_derived_metrics, calculate_valuation, is_financial,
+                     non_operating_investments)
 
 AMOUNTS = ["revenue", "ebitda", "net_income", "operating_cash_flow", "capex", "fcf"]
 RATIOS = [
@@ -69,7 +70,12 @@ print(f"  Balance sheet and earnings: fiscal year ending {full.index[-1].date()}
 # The +/- signs are in the labels, so show every amount as a positive number.
 for name, value in result["bridge"].items():
     print(f"  {BRIDGE_LABELS[name]:<26}{abs(value) / 1e9:>10,.1f}")
-print(f"  {'= Enterprise value':<26}{result['enterprise_value'] / 1e9:>10,.1f}\n")
+print(f"  {'= Enterprise value':<26}{result['enterprise_value'] / 1e9:>10,.1f}")
+print("\n  Non-operating investments (book value, not deducted from enterprise value)")
+for name, value in non_operating_investments(full.iloc[-1]).items():
+    amount = "not reported" if math.isnan(value) else f"{value / 1e9:,.1f}"
+    print(f"    {NON_OPERATING_LABELS[name]:<30}{amount:>12}")
+print("    The two can overlap; check the 10-K before using them.\n")
 
 m = result["multiples"]
 print(f"  EV/EBITDA    {fmt(m['ev_to_ebitda'], 'x')}")

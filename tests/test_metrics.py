@@ -112,3 +112,10 @@ def test_multiples_empty_when_earnings_are_negative():
     m = calculate_valuation(latest, price=10, shares=100)["multiples"]
     assert math.isnan(m["ev_to_ebitda"])
     assert math.isnan(m["pe"])
+
+def test_non_operating_investments_are_reported_at_book_value_without_adding_them_up():
+    from metrics import non_operating_investments
+    latest = pd.Series({"equity_method_investments": 12.4e9, "other_long_term_investments": math.nan})
+    result = non_operating_investments(latest)
+    assert result["equity_method_investments"] == 12.4e9
+    assert math.isnan(result["other_long_term_investments"])  # not reported, not 0

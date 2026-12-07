@@ -19,7 +19,8 @@ import market_data
 from dcf import (MARGINAL_TAX_RATE, DCFInputs, calculate_wacc, fallback_tax_rate, growth_path,
                  historical_references, implied_growth, sanity_checks, sensitivity,
                  synthetic_rating, validate_assumptions, value)
-from metrics import add_derived_metrics, balance_sheet_bridge, is_financial
+from metrics import (NON_OPERATING_LABELS, add_derived_metrics, balance_sheet_bridge, is_financial,
+                     non_operating_investments)
 from sec_data import METRIC_TAGS
 
 
@@ -144,6 +145,11 @@ else:
     debt_source = f"risk-free rate + {bucket} spread of {spread:.2%} ({spread_source})"
 
 items, missing = balance_sheet_bridge(latest)
+# Non-operating investments: shown at book value, added to equity value only if set in the file.
+balance = a.get("balance_sheet", {})
+non_operating_book = non_operating_investments(latest)
+non_operating_value = balance.get("non_operating_investments_value")  # USD billions, or None
+non_operating_added = 0.0 if non_operating_value is None else non_operating_value * 1e9
 debt = items["long_term_debt"] + items["short_term_debt"] + items["finance_lease_liabilities"]
 market_cap = price["close"] * shares["value"]
 w = calculate_wacc(risk_free, beta, rates["equity_risk_premium"], cost_of_debt,
@@ -184,7 +190,7 @@ inputs = DCFInputs(
     terminal_growth=terminal_growth,
     terminal_roic=terminal_roic,
     valuation_date=pd.Timestamp(price["date"]),
-    net_claims=sum(items.values()),
+    net_claims=sum(items.values()) - non_operating_added,
     shares=shares["value"],
     rnd_pct=rnd_pct,
     rnd_life=rnd_life,
@@ -291,7 +297,20 @@ print(f"  PV of terminal value        {result['pv_terminal'] / 1e9:>10,.1f}"
 print(f"  = Enterprise value          {result['enterprise_value'] / 1e9:>10,.1f}")
 print(f"  - Debt, leases, minority    {debt_like / 1e9:>10,.1f}")
 print(f"  + Cash and securities       {cash_like / 1e9:>10,.1f}")
+if non_operating_value is not None:
+    print(f"  + Non-operating investments {non_operating_added / 1e9:>10,.1f}   set in assumptions file")
 print(f"  = Equity value              {result['equity_value'] / 1e9:>10,.1f}")
+if non_operating_value is None:
+    print("\n  Non-operating investments (book value, not included in equity value)")
+else:
+    print("\n  Non-operating investments (book value, for reference)")
+for name, book in non_operating_book.items():
+    print(f"    {NON_OPERATING_LABELS[name]:<30}{'not reported' if math.isnan(book) else f'{book / 1e9:,.1f}':>12}")
+if non_operating_value is None:
+    print("    Not added to equity value (set non_operating_investments_value in [balance_sheet] to add them).")
+else:
+    print(f"    Added instead: {non_operating_value:,.1f}, set in assumptions file.")
+    print_note(balance.get("source", ""), indent=4)
 print(f"\n  Value per share   {result['per_share']:.2f} USD vs price {price['close']:.2f} USD"
       f"  ({upside:+.1%})")
 print(f"  Implied terminal EV/EBITDA   {result['implied_exit_multiple']:.1f}x")

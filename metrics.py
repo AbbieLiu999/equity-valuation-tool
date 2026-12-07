@@ -83,6 +83,26 @@ def balance_sheet_bridge(latest):
     return items, missing
 
 
+NON_OPERATING_LABELS = {
+    "equity_method_investments": "Equity-method investments",
+    "other_long_term_investments": "Other long-term investments",
+}
+
+
+def non_operating_investments(latest):
+    """Book values of investments the EV bridge leaves out, from the latest balance sheet.
+
+    Equity-method and other long-term (mostly strategic) investments are illiquid or held
+    for business reasons, and their income sits below operating income, so they are neither
+    in the cash flows nor in the bridge. They are reported here so the omission is visible.
+    NaN means not reported. The two can overlap, so they aren't added together.
+    """
+    return {
+        "equity_method_investments": float(latest["equity_method_investments"]),
+        "other_long_term_investments": float(latest["other_long_term_investments"]),
+    }
+
+
 def calculate_valuation(latest, price, shares):
     """Build the enterprise value bridge and valuation multiples.
 
