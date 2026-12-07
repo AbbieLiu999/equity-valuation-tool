@@ -82,3 +82,57 @@ def test_rnd_coverage_flags_a_missing_year():
     rnd = pd.Series([1.0] * len(years), index=pd.to_datetime([f"{y}-12-31" for y in years]))
     result = rnd_coverage(rnd, pd.Timestamp("2024-12-31"), life=5)
     assert result["gaps"] == 1 and not result["enough"]
+
+
+# ---------- Financing-side invested capital ----------
+
+def make_balance_sheet(**changes):
+    columns = dict(
+        long_term_debt=[50.0], short_term_debt=[5.0], finance_lease_liabilities=[10.0],
+        total_equity=[100.0], minority_interest=[2.0],
+        cash=[20.0], short_term_investments=[15.0], long_term_investments=[25.0],
+    )
+    columns.update(changes)
+    return make_df(["2025-12-31"], **columns)
+
+
+def test_financing_invested_capital_is_debt_plus_equity_minus_cash():
+    from metrics import financing_invested_capital
+    result = financing_invested_capital(make_balance_sheet()).iloc[0]
+    assert result["debt"] == 65.0                  # 50 + 5 + 10
+    assert result["equity"] == 102.0               # 100 + 2 minority interest
+    assert result["cash_and_securities"] == 60.0   # 20 + 15 + 25
+    assert result["invested_capital"] == 107.0
+
+
+def test_financing_view_uses_the_same_debt_and_cash_as_the_ev_bridge():
+    from metrics import balance_sheet_bridge, financing_invested_capital
+    df = make_balance_sheet(long_term_debt=[math.nan], long_term_debt_noncurrent=[40.0],
+                            long_term_debt_current=[8.0])
+    financing = financing_invested_capital(df).iloc[0]
+    items, _ = balance_sheet_bridge(df.iloc[0])
+    bridge_debt = items["long_term_debt"] + items["short_term_debt"] + items["finance_lease_liabilities"]
+    assert financing["debt"] == bridge_debt == 63.0
+    assert financing["cash_and_securities"] == -(items["cash"] + items["investments"])
+
+
+def test_financing_roic_uses_average_capital_and_needs_equity():
+    df = make_df(
+        ["2024-12-31", "2025-12-31", "2026-12-31"],
+        operating_income=[20.0, 30.0, 30.0], income_tax=[5.0, 5.0, 5.0], pretax_income=[20.0, 25.0, 25.0],
+        long_term_debt=[40.0, 60.0, 60.0], total_equity=[100.0, 140.0, math.nan], cash=[40.0, 50.0, 50.0],
+    )
+    result = add_return_metrics(df)
+    # 2025: NOPAT 30 x (1 - 0.2) = 24, on the average of 100 and 150.
+    assert math.isclose(result["roic_financing"].iloc[1], 24 / 125)
+    assert pd.isna(result["roic_financing"].iloc[0])  # no prior year
+    assert pd.isna(result["roic_financing"].iloc[2])  # equity not reported
+
+
+def test_financing_roic_is_empty_when_average_capital_is_not_positive():
+    df = make_df(
+        ["2024-12-31", "2025-12-31"],
+        operating_income=[20.0, 30.0], income_tax=[5.0, 5.0], pretax_income=[20.0, 25.0],
+        total_equity=[10.0, 10.0], cash=[50.0, 50.0],
+    )
+    assert pd.isna(add_return_metrics(df)["roic_financing"].iloc[1])

@@ -48,6 +48,9 @@ METRIC_TAGS = {
     "short_term_debt": ["CommercialPaper", "ShortTermBorrowings"],
     "finance_lease_liabilities": ["FinanceLeaseLiability"],
     "minority_interest": ["MinorityInterest"],
+    # Parent shareholders' equity only; minority interest is added separately, so years
+    # can't mix tags that include it with tags that don't.
+    "total_equity": ["StockholdersEquity"],
     # Interest expense only: not cash paid (InterestPaid), not costs that include capitalized
     # interest (InterestCostsIncurred), and not net figures that include interest income.
     # Apple stopped tagging interest expense after FY2023, so it has none of these since then.

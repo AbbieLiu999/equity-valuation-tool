@@ -44,6 +44,13 @@ def print_history(history, years, life):
         "NOPAT, R&D capitalized": billions(recent["nopat_adjusted"]),
         "Invested capital, R&D capitalized (year end)": billions(recent["invested_capital_adjusted"]),
         "ROIC, R&D capitalized": percents(recent["roic_adjusted"]),
+        "Debt, incl. finance leases (year end)": billions(recent["financing_debt"]),
+        "Equity, incl. minority interest (year end)": billions(recent["financing_equity"]),
+        "Cash and marketable securities (year end)": billions(recent["financing_cash_and_securities"]),
+        "Invested capital, financing view (year end)": billions(recent["invested_capital_financing"]),
+        "  financing minus operating": billions(
+            recent["invested_capital_financing"] - recent["invested_capital"]),
+        "ROIC, financing view": percents(recent["roic_financing"]),
     }).T
     table.columns = [period.strftime("%Y-%m-%d") for period in recent.index]
     print(table.to_string())
@@ -58,6 +65,11 @@ def print_history(history, years, life):
     print("    and this year's year-end), and is n/a when that average isn't positive.")
     print(f"    Year-end invested capital before {first:%Y-%m-%d}: "
           f"{'n/a' if pd.isna(opening) else f'{opening / 1e9:,.1f}'}")
+    print("  Financing view: debt (long-term, short-term, finance leases) + equity (incl. minority")
+    print("    interest) - cash and marketable securities, the same definitions as the EV bridge.")
+    print("    Same NOPAT and averaging as the as-reported ROIC. The gap to operating invested capital")
+    print("    is what the operating view leaves out: operating lease assets, deferred taxes, other")
+    print("    non-current assets and liabilities, and equity investments.")
     print("  NOPAT uses each year's effective tax rate. The R&D add-back isn't taxed, since R&D stays")
     print("    tax-deductible (Damodaran's approach).")
 

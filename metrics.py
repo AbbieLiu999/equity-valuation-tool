@@ -132,6 +132,34 @@ def invested_capital(df):
             + zero_if_missing("goodwill") + zero_if_missing("intangibles"))
 
 
+def financing_invested_capital(df):
+    """Invested capital from the financing side: debt + equity - cash and marketable securities.
+
+    Uses the same debt and cash definitions as balance_sheet_bridge(), so it lines up with
+    the EV bridge: long-term debt (total if reported, otherwise current + non-current),
+    short-term debt and finance leases; parent equity plus minority interest; cash plus
+    short- and long-term marketable securities. Items other than equity count as 0 when not
+    reported; years without equity are left empty.
+    Returns a DataFrame with debt, equity, cash_and_securities and invested_capital columns.
+    """
+    def zero_if_missing(column):
+        return df[column].fillna(0)
+
+    parts = zero_if_missing("long_term_debt_noncurrent") + zero_if_missing("long_term_debt_current")
+    long_term_debt = df["long_term_debt"].fillna(parts)
+    debt = (long_term_debt + zero_if_missing("short_term_debt")
+            + zero_if_missing("finance_lease_liabilities"))
+    equity = df["total_equity"] + zero_if_missing("minority_interest")
+    cash = (zero_if_missing("cash") + zero_if_missing("short_term_investments")
+            + zero_if_missing("long_term_investments"))
+    return pd.DataFrame({
+        "debt": debt,
+        "equity": equity,
+        "cash_and_securities": cash,
+        "invested_capital": debt + equity - cash,
+    }, index=df.index)
+
+
 def capitalized_rnd(rnd, life=5):
     """Treat R&D as an investment written off over `life` years (Damodaran's approach).
 
@@ -165,7 +193,8 @@ def rnd_coverage(rnd, first_period, life=5):
 
 
 def add_return_metrics(df, rnd_life=5):
-    """Return a copy of df with NOPAT, invested capital and ROIC, as reported and R&D-adjusted.
+    """Return a copy of df with NOPAT, invested capital and ROIC: as reported, R&D-adjusted,
+    and on financing-side invested capital (debt + equity - cash and securities).
 
     ROIC uses the average of this year's and last year's invested capital, and is
     left empty when that average isn't positive.
@@ -177,6 +206,14 @@ def add_return_metrics(df, rnd_life=5):
     df["invested_capital"] = invested_capital(df)
     average = (df["invested_capital"] + df["invested_capital"].shift()) / 2
     df["roic"] = (df["nopat"] / average).where(average > 0)
+
+    # The same NOPAT on financing-side invested capital, for comparison.
+    financing = financing_invested_capital(df)
+    for column in ("debt", "equity", "cash_and_securities"):
+        df[f"financing_{column}"] = financing[column]
+    df["invested_capital_financing"] = financing["invested_capital"]
+    average = (df["invested_capital_financing"] + df["invested_capital_financing"].shift()) / 2
+    df["roic_financing"] = (df["nopat"] / average).where(average > 0)
 
     # R&D-adjusted: add back R&D, subtract its amortization, and add the research asset.
     research_asset, amortization = capitalized_rnd(df["rnd"], rnd_life)
