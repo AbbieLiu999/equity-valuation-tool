@@ -15,10 +15,12 @@ near_term = [0.10, 0.08]
 terminal = 0.03       # perpetual growth after the forecast; must be below WACC
 # With Damodaran's implied ERP, terminal growth can go up to the risk-free rate,
 # because his ERP assumes the market's cash flows grow at that rate in the long run.
+# Optional: delete the line to set terminal growth equal to the risk-free rate.
 terminal_roic = 0.15  # return on new capital after the forecast. Reinvestment = growth / this.
                       # Close to WACC = no lasting advantage; well above = a durable moat.
                       # Must match how R&D is treated: if rnd_pct_revenue is set below, use the
                       # "R&D capitalized" ROIC from roic.py; otherwise use the "as reported" one.
+                      # Optional: delete the line to set it equal to WACC (no lasting excess returns).
 source = "Guidance, consensus or your own research"
 
 [operations]
@@ -36,6 +38,9 @@ d_and_a_pct_revenue = 0.03     # D&A as a share of revenue
 # (b) Or set capex and working capital directly:
 capex_pct_revenue = 0.04       # usually at or above D&A, since growth needs reinvestment;
                                # optional, see above (working capital has no historical default)
+# capex_pct_revenue_terminal = 0.03  # optional: capex moves in a straight line from the value above
+                                     # to this one by the final forecast year; leave it out to hold
+                                     # capex flat. Not used with sales_to_capital.
 nwc_pct_revenue_change = 0.10  # working capital needed per dollar of extra revenue
 # Optional: treat R&D as investment rather than expense (Damodaran's approach).
 # R&D is part of operating costs, so if you raise it, ask whether the EBIT margin should fall.
@@ -47,6 +52,10 @@ source = "Compare with the 'Last 3 years' line in the run_dcf.py output"
 [discount_rate]
 equity_risk_premium = 0.05
 credit_rating = "AA"           # S&P/Fitch style, from AAA to BBB-
+# Optional: delete credit_rating to use a synthetic rating from interest coverage
+# (EBIT / interest expense, Damodaran's table for large companies; no interest expense = AAA).
+# The cost of debt uses the FRED spread for the broad bucket (A+, A and A- all use A).
+# Synthetic ratings below BBB- have no FRED spread here: set pretax_cost_of_debt instead.
 source = "Where the equity risk premium comes from"
 # These are fetched automatically unless you set them:
 # risk_free_rate = 0.043       # 10-year Treasury yield (from FRED)

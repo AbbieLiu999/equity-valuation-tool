@@ -12,7 +12,9 @@ from metrics import (add_return_metrics, balance_sheet_bridge, incremental_roic,
                      incremental_sales_to_capital)
 
 REQUIRED_KEYS = {
-    "growth": ["near_term", "terminal", "terminal_roic"],
+    # terminal and terminal_roic are optional: when left out, run_dcf.py sets terminal growth
+    # to the risk-free rate and the return on new capital to WACC.
+    "growth": ["near_term"],
     # tax_rate, d_and_a_pct_revenue and capex_pct_revenue are optional:
     # when left out, run_dcf.py uses the 3-year historical averages.
     "operations": ["ebit_margin_target"],
@@ -35,6 +37,52 @@ def fallback_tax_rate(historical):
     return historical if tax_rate_is_plausible(historical) else MARGINAL_TAX_RATE
 
 
+# Synthetic credit rating from the interest coverage ratio (EBIT / interest expense), for
+# large non-financial companies (market cap above $5 billion). Each entry is
+# (coverage must be above this, rating), checked from the top.
+# Source: Aswath Damodaran, "Ratings, Interest Coverage Ratios and Default Spread",
+# https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/ratings.html
+# The thresholds have been stable for years, but check them against his latest January update.
+SYNTHETIC_RATINGS = [
+    (8.5, "AAA"),
+    (6.5, "AA"),
+    (5.5, "A+"),
+    (4.25, "A"),
+    (3.0, "A-"),
+    (2.5, "BBB"),
+    (2.25, "BB+"),
+    (2.0, "BB"),
+    (1.75, "B+"),
+    (1.5, "B"),
+    (1.25, "B-"),
+    (0.8, "CCC"),
+    (0.65, "CC"),
+    (0.2, "C"),
+]
+
+
+def synthetic_rating(ebit, interest_expense):
+    """Return (rating, interest coverage) from Damodaran's coverage table.
+
+    Interest expense of exactly zero means effectively unlimited coverage, so it is rated AAA
+    rather than dividing by zero. Missing interest expense (NaN) is not the same as zero:
+    the company may have debt but not tag its interest, so it raises ValueError instead.
+    """
+    if math.isnan(ebit):
+        raise ValueError("no operating income to calculate interest coverage from")
+    if math.isnan(interest_expense):
+        raise ValueError("no interest expense reported for the latest fiscal year")
+    if interest_expense < 0:
+        raise ValueError(f"interest expense is negative ({interest_expense:,.0f}); check the data")
+    if interest_expense == 0:
+        return "AAA", math.inf
+    coverage = ebit / interest_expense
+    for floor, rating in SYNTHETIC_RATINGS:
+        if coverage > floor:
+            return rating, coverage
+    return "D", coverage
+
+
 @dataclass
 class DCFInputs:
     """Everything the model needs, in one place. Rates are decimals (0.05 = 5%)."""
@@ -46,7 +94,7 @@ class DCFInputs:
     ebit_margin_target: float    # EBIT margin reached by the final forecast year
     tax_rate: float
     d_and_a_pct: float           # D&A as a share of revenue
-    capex_pct: float             # capex as a share of revenue
+    capex_pct: float             # capex as a share of revenue (at the start of the forecast)
     nwc_pct: float               # working capital investment as a share of the revenue increase
     wacc: float
     terminal_growth: float
@@ -61,6 +109,9 @@ class DCFInputs:
     # Optional: link reinvestment to growth (Damodaran's approach). When set,
     # reinvestment = extra revenue / sales_to_capital, and capex_pct and nwc_pct are not used.
     sales_to_capital: float = None
+    # Optional: capex as a share of revenue in the final forecast year. When set, capex moves in a
+    # straight line from capex_pct to this value; when None, it stays at capex_pct.
+    capex_pct_terminal: float = None
 
 
 def validate_assumptions(a):
@@ -78,21 +129,26 @@ def validate_assumptions(a):
     if "sales_to_capital" not in operations and "nwc_pct_revenue_change" not in operations:
         problems.append("missing nwc_pct_revenue_change in [operations] "
                         "(or set sales_to_capital instead)")
+    if "sales_to_capital" in operations and "capex_pct_revenue_terminal" in operations:
+        problems.append("capex_pct_revenue_terminal isn't used when sales_to_capital is set; "
+                        "remove one of them")
+    # credit_rating and pretax_cost_of_debt are optional: with neither, run_dcf.py derives
+    # a synthetic rating from interest coverage.
     discount_rate = a.get("discount_rate", {})
-    if "credit_rating" not in discount_rate and "pretax_cost_of_debt" not in discount_rate:
-        problems.append("[discount_rate] needs either credit_rating or pretax_cost_of_debt")
 
     if not problems:
-        if len(a["growth"]["near_term"]) > a["horizon_years"]:
+        growth = a["growth"]
+        if len(growth["near_term"]) > a["horizon_years"]:
             problems.append("there are more near-term growth rates than forecast years")
         # Catch "5" typed for 5%: every rate in the file should be a decimal.
         rate_keys = ["ebit_margin_target", "tax_rate", "d_and_a_pct_revenue",
-                     "capex_pct_revenue", "nwc_pct_revenue_change"]
+                     "capex_pct_revenue", "capex_pct_revenue_terminal", "nwc_pct_revenue_change"]
         rates = {
-            "terminal growth": a["growth"]["terminal"],
             "equity_risk_premium": discount_rate["equity_risk_premium"],
             **{key: a["operations"][key] for key in rate_keys if key in a["operations"]},
         }
+        if "terminal" in growth:
+            rates["terminal growth"] = growth["terminal"]
         for name, rate in rates.items():
             if not -1 < rate < 1:
                 problems.append(f"{name} is {rate}; rates must be decimals, e.g. 0.05 for 5%")
@@ -107,10 +163,12 @@ def validate_assumptions(a):
             life = operations.get("rnd_life", 5)
             if not isinstance(life, int) or not 1 <= life <= 15:
                 problems.append("rnd_life must be a whole number of years from 1 to 15")
-        roic = a["growth"]["terminal_roic"]
-        if not 0 < roic < 5:
+        roic = growth.get("terminal_roic")
+        if roic is None:
+            pass  # defaults to WACC in run_dcf.py; value() checks it is above terminal growth
+        elif not 0 < roic < 5:
             problems.append(f"terminal_roic is {roic}; use a decimal, e.g. 0.30 for 30%")
-        elif roic <= a["growth"]["terminal"]:
+        elif "terminal" in growth and roic <= growth["terminal"]:
             problems.append("terminal_roic must be above terminal growth, "
                             "otherwise growth would need all cash flow or more to be reinvested")
 
@@ -157,7 +215,11 @@ def build_forecast(inputs):
         ebit = revenue * margin
         nopat = ebit * (1 - inputs.tax_rate)
         d_and_a = revenue * inputs.d_and_a_pct
-        capex = revenue * inputs.capex_pct
+        # Capex stays at capex_pct, or moves in a straight line to capex_pct_terminal.
+        capex_pct = inputs.capex_pct
+        if inputs.capex_pct_terminal is not None:
+            capex_pct += (inputs.capex_pct_terminal - inputs.capex_pct) * i / years
+        capex = revenue * capex_pct
         nwc_change = (revenue - prior_revenue) * inputs.nwc_pct
         rows.append({
             "year_end": inputs.base_year_end + pd.DateOffset(years=i),
@@ -262,21 +324,25 @@ def value(inputs):
     }
 
 
-def sensitivity(inputs, steps=(-0.01, -0.005, 0.0, 0.005, 0.01)):
+def sensitivity(inputs, steps=(-0.01, -0.005, 0.0, 0.005, 0.01), roic_follows_wacc=False):
     """Value per share for a grid of WACC (rows) and terminal growth (columns).
 
+    roic_follows_wacc: set the return on new capital equal to each row's WACC, for when
+    terminal_roic defaulted to WACC; otherwise it stays fixed at inputs.terminal_roic.
     Cells where terminal growth isn't below WACC (or the return on new capital) are left empty.
     """
     table = {}
     for wacc_step in steps:
         wacc = inputs.wacc + wacc_step
+        roic = wacc if roic_follows_wacc else inputs.terminal_roic
         row = {}
         for growth_step in steps:
             growth = inputs.terminal_growth + growth_step
-            if growth >= wacc or growth >= inputs.terminal_roic:
+            if growth >= wacc or growth >= roic:
                 row[growth] = math.nan
             else:
-                row[growth] = value(replace(inputs, wacc=wacc, terminal_growth=growth))["per_share"]
+                row[growth] = value(replace(inputs, wacc=wacc, terminal_growth=growth,
+                                            terminal_roic=roic))["per_share"]
         table[wacc] = row
     return pd.DataFrame.from_dict(table, orient="index")
 
@@ -368,12 +434,17 @@ def sanity_checks(inputs, result, risk_free_rate, historical_tax_rate=None):
                 "Sales-to-capital implies less reinvestment than net R&D alone in some years, "
                 "so capex would have to fall below D&A. Consider a lower sales_to_capital."
             )
-    elif inputs.capex_pct < inputs.d_and_a_pct and any(g > 0 for g in inputs.growth_rates):
-        warnings.append(
-            f"Revenue grows during the forecast but capex ({inputs.capex_pct:.1%} of revenue) is below "
-            f"D&A ({inputs.d_and_a_pct:.1%}), so the asset base shrinks while revenue grows. "
-            "Reinvestment may be too low to support the growth."
-        )
+    else:
+        # Checked year by year, since capex can fade toward capex_pct_terminal.
+        short = forecast[(forecast["capex"] < forecast["d_and_a"]) & (forecast["growth"] > 0)]
+        if not short.empty:
+            years = short.index[0] if len(short) == 1 else f"{short.index[0]}-{short.index[-1]}"
+            lowest = (short["capex"] / short["revenue"]).min()
+            warnings.append(
+                f"In {years} revenue grows but capex (as low as {lowest:.1%} of revenue) is below "
+                f"D&A ({inputs.d_and_a_pct:.1%}), so the asset base shrinks while revenue grows. "
+                "Reinvestment may be too low to support the growth."
+            )
     if inputs.terminal_roic > inputs.wacc:
         warnings.append(
             f"Return on new capital ({inputs.terminal_roic:.0%}) stays above WACC ({inputs.wacc:.1%}) "

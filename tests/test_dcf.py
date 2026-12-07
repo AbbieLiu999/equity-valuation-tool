@@ -256,3 +256,110 @@ def test_warns_when_reinvestment_is_below_net_rnd():
     inputs = with_rnd(sales_to_capital=40.0)  # almost no reinvestment for the growth assumed
     warnings = sanity_checks(inputs, value(inputs), risk_free_rate=0.04)
     assert any("less reinvestment than net R&D" in w for w in warnings)
+
+# ---------- Defaults for terminal assumptions and the credit rating ----------
+
+def test_terminal_growth_and_return_on_new_capital_are_optional():
+    a = make_assumptions()
+    del a["growth"]["terminal"]
+    del a["growth"]["terminal_roic"]
+    validate_assumptions(a)  # no error: run_dcf.py uses the risk-free rate and WACC
+
+
+def test_terminal_return_still_checked_when_set():
+    a = make_assumptions()
+    del a["growth"]["terminal"]
+    a["growth"]["terminal_roic"] = 15  # typed as a percent
+    with pytest.raises(ValueError, match="terminal_roic"):
+        validate_assumptions(a)
+
+
+def test_credit_rating_is_optional():
+    a = make_assumptions()
+    a["discount_rate"].pop("credit_rating", None)
+    a["discount_rate"].pop("pretax_cost_of_debt", None)
+    validate_assumptions(a)  # no error: run_dcf.py derives a synthetic rating
+
+
+def test_synthetic_rating_follows_damodaran_table():
+    from dcf import synthetic_rating
+    assert synthetic_rating(100, 10) == ("AAA", 10.0)
+    assert synthetic_rating(100, 100 / 7)[0] == "AA"
+    assert synthetic_rating(100, 100 / 6)[0] == "A+"
+    assert synthetic_rating(100, 20)[0] == "A"        # 5.0x
+    assert synthetic_rating(100, 25)[0] == "A-"       # 4.0x
+    assert synthetic_rating(100, 100 / 3)[0] == "BBB"  # exactly 3.0x is not above A-'s floor
+    assert synthetic_rating(100, 100 / 2.1)[0] == "BB"  # 2.1x
+    assert synthetic_rating(100, 50)[0] == "B+"       # exactly 2.0x is not above BB's floor
+    assert synthetic_rating(-10, 5)[0] == "D"         # operating loss
+
+
+def test_zero_interest_expense_is_rated_aaa_without_dividing_by_zero():
+    from dcf import synthetic_rating
+    rating, coverage = synthetic_rating(100, 0.0)
+    assert rating == "AAA" and math.isinf(coverage)
+    assert synthetic_rating(100, 1e-9)[0] == "AAA"  # nearly no debt
+
+
+def test_missing_interest_expense_is_not_treated_as_zero():
+    from dcf import synthetic_rating
+    with pytest.raises(ValueError, match="no interest expense"):
+        synthetic_rating(100, math.nan)  # may have debt but not tag its interest
+    with pytest.raises(ValueError, match="negative"):
+        synthetic_rating(100, -1.0)
+
+
+def test_synthetic_ratings_map_to_fred_buckets():
+    from market_data import rating_bucket
+    assert [rating_bucket(r) for r in ("A+", "A", "A-")] == ["A", "A", "A"]
+    with pytest.raises(ValueError):
+        rating_bucket("BB+")  # below investment grade: no FRED series here
+
+
+# ---------- Capex fading to a terminal level ----------
+
+def test_capex_moves_in_a_straight_line_to_its_terminal_level():
+    f = build_forecast(make_inputs(capex_pct=0.09, capex_pct_terminal=0.06))
+    assert list((f["capex"] / f["revenue"]).round(6)) == [0.08, 0.07, 0.06]
+
+
+def test_capex_stays_flat_without_a_terminal_level():
+    f = build_forecast(make_inputs(capex_pct=0.09))
+    assert all(math.isclose(x, 0.09) for x in f["capex"] / f["revenue"])
+
+
+def test_capex_fading_below_d_and_a_is_flagged_for_the_right_years():
+    inputs = make_inputs(capex_pct=0.08, capex_pct_terminal=0.02, d_and_a_pct=0.05)
+    warnings = sanity_checks(inputs, value(inputs), risk_free_rate=0.04)
+    message = next(w for w in warnings if "Reinvestment may be too low" in w)
+    assert "FY2027-FY2028" in message  # 6% in FY2026 is still above D&A
+
+
+def test_capex_terminal_with_sales_to_capital_is_rejected():
+    a = make_assumptions(sales_to_capital=1.5, capex_pct_revenue_terminal=0.03)
+    with pytest.raises(ValueError, match="capex_pct_revenue_terminal"):
+        validate_assumptions(a)
+
+
+# ---------- Sensitivity when the return on new capital follows WACC ----------
+
+def test_sensitivity_keeps_return_on_new_capital_fixed_by_default():
+    inputs = make_inputs(terminal_roic=0.12)
+    grid = sensitivity(inputs)
+    for wacc in grid.index:
+        expected = value(replace(inputs, wacc=wacc))["per_share"]
+        assert math.isclose(grid.loc[wacc, inputs.terminal_growth], expected)
+
+
+def test_sensitivity_return_on_new_capital_can_follow_each_rows_wacc():
+    inputs = make_inputs(terminal_roic=0.09)  # equal to the base WACC
+    grid = sensitivity(inputs, roic_follows_wacc=True)
+    for wacc in grid.index:
+        expected = value(replace(inputs, wacc=wacc, terminal_roic=wacc))["per_share"]
+        assert math.isclose(grid.loc[wacc, inputs.terminal_growth], expected)
+    # With return on new capital equal to WACC, growth adds no value: the terminal value is
+    # next year's NOPAT / WACC, and terminal growth only enters through that NOPAT.
+    for growth in grid.columns:
+        result = value(replace(inputs, terminal_growth=growth))
+        final_nopat = result["forecast"]["nopat_adjusted"].iloc[-1]
+        assert math.isclose(result["terminal_value"], final_nopat * (1 + growth) / inputs.wacc)

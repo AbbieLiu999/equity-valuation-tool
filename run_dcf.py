@@ -18,8 +18,9 @@ import db
 import market_data
 from dcf import (MARGINAL_TAX_RATE, DCFInputs, calculate_wacc, fallback_tax_rate, growth_path,
                  historical_references, implied_growth, sanity_checks, sensitivity,
-                 validate_assumptions, value)
+                 synthetic_rating, validate_assumptions, value)
 from metrics import add_derived_metrics, balance_sheet_bridge, is_financial
+from sec_data import METRIC_TAGS
 
 
 def pct(rate):
@@ -104,25 +105,61 @@ if "sales_to_capital" in ops:
 else:
     capex_pct, capex_source = use_or_history(
         ops.get("capex_pct_revenue"), ref["capex_pct"], "capex_pct_revenue", path)
+capex_pct_terminal = ops.get("capex_pct_revenue_terminal")  # None: capex stays at capex_pct
 
 # ---------- Discount rate ----------
 risk_free, risk_free_source = use_or_fetch(
     rates.get("risk_free_rate"), market_data.get_risk_free_rate, "the risk-free rate", ticker)
 beta, beta_source = use_or_fetch(
     rates.get("beta"), lambda: market_data.get_beta(ticker), "beta", ticker)
+rating_detail = None  # printed above the cost of debt when a rating is used
 if "pretax_cost_of_debt" in rates:
     cost_of_debt, debt_source = rates["pretax_cost_of_debt"], "set in assumptions file"
 else:
+    if "credit_rating" in rates:
+        rating, rating_source = rates["credit_rating"], "set in assumptions file"
+    else:
+        # Synthetic rating from the latest year's interest coverage (Damodaran's table).
+        try:
+            rating, coverage = synthetic_rating(latest["operating_income"],
+                                                latest.get("interest_expense", math.nan))
+        except ValueError as error:
+            tags = ", ".join(METRIC_TAGS["interest_expense"])
+            sys.exit(f"Can't derive a synthetic credit rating: {error} (tags tried: {tags}). "
+                     f"Set credit_rating (or pretax_cost_of_debt) in [discount_rate] in {path}.")
+        if math.isinf(coverage):
+            rating_source = "synthetic: interest expense is zero, so rated AAA"
+        else:
+            rating_source = (f"synthetic: interest coverage {coverage:.1f}x "
+                             "(EBIT / interest expense, Damodaran's table)")
+    try:
+        bucket = market_data.rating_bucket(rating)
+    except ValueError as error:
+        sys.exit(f"Credit rating {rating} ({rating_source}): {error}. "
+                 f"Set pretax_cost_of_debt in {path} instead.")
+    rating_detail = f"{rating_source}; FRED spread bucket {bucket}"
     spread, spread_source = use_or_fetch(
-        None, lambda: market_data.get_credit_spread(rates["credit_rating"]), "the credit spread", ticker)
+        None, lambda: market_data.get_credit_spread(rating), "the credit spread", ticker)
     cost_of_debt = risk_free + spread
-    debt_source = f"risk-free rate + {rates['credit_rating']} spread of {spread:.2%} ({spread_source})"
+    debt_source = f"risk-free rate + {bucket} spread of {spread:.2%} ({spread_source})"
 
 items, missing = balance_sheet_bridge(latest)
 debt = items["long_term_debt"] + items["short_term_debt"] + items["finance_lease_liabilities"]
 market_cap = price["close"] * shares["value"]
 w = calculate_wacc(risk_free, beta, rates["equity_risk_premium"], cost_of_debt,
                    tax_rate, market_cap, debt)
+
+# ---------- Terminal assumptions left out of the file ----------
+if "terminal" in growth:
+    terminal_growth, terminal_source = growth["terminal"], "set in assumptions file"
+else:
+    terminal_growth = risk_free
+    terminal_source = "equal to the risk-free rate (long-run growth in line with the economy)"
+if "terminal_roic" in growth:
+    terminal_roic, roic_source = growth["terminal_roic"], "set in assumptions file"
+else:
+    terminal_roic = w["wacc"]
+    roic_source = "equal to WACC (no lasting excess returns on new capital)"
 
 # ---------- Run the model ----------
 rnd_pct = ops.get("rnd_pct_revenue")  # None means R&D is expensed, not capitalized
@@ -137,15 +174,15 @@ inputs = DCFInputs(
     base_revenue=latest["revenue"],
     base_margin=latest["operating_margin"],
     base_year_end=history.index[-1],
-    growth_rates=growth_path(growth["near_term"], growth["terminal"], a["horizon_years"]),
+    growth_rates=growth_path(growth["near_term"], terminal_growth, a["horizon_years"]),
     ebit_margin_target=ops["ebit_margin_target"],
     tax_rate=tax_rate,
     d_and_a_pct=d_and_a_pct,
     capex_pct=capex_pct,
     nwc_pct=ops.get("nwc_pct_revenue_change", 0.0),
     wacc=w["wacc"],
-    terminal_growth=growth["terminal"],
-    terminal_roic=growth["terminal_roic"],
+    terminal_growth=terminal_growth,
+    terminal_roic=terminal_roic,
     valuation_date=pd.Timestamp(price["date"]),
     net_claims=sum(items.values()),
     shares=shares["value"],
@@ -153,6 +190,7 @@ inputs = DCFInputs(
     rnd_life=rnd_life,
     rnd_history=rnd_history,
     sales_to_capital=ops.get("sales_to_capital"),
+    capex_pct_terminal=capex_pct_terminal,
 )
 try:
     result = value(inputs)
@@ -166,7 +204,9 @@ print(f"Valuation date {price['date']}, price {price['close']:.2f} USD. Amounts 
 print(f"Assumptions ({path})")
 print(f"  Horizon      {a['horizon_years']} years. {a.get('horizon_source', '')}")
 print(f"  Growth       near term {', '.join(pct(g) for g in growth['near_term'])}; "
-      f"terminal {pct(growth['terminal'])}, return on new capital {pct(growth['terminal_roic'])} ({basis})")
+      f"terminal {pct(terminal_growth)}, return on new capital {pct(terminal_roic)} ({basis})")
+print(f"               Terminal growth {pct(terminal_growth)}: {terminal_source}")
+print(f"               Return on new capital {pct(terminal_roic)}: {roic_source}")
 print_note(growth.get("source", ""))
 if "sales_to_capital" in ops:
     reinvestment_text = (f"reinvestment = extra revenue / {ops['sales_to_capital']:.2f} "
@@ -180,6 +220,11 @@ print(f"               Tax rate {pct(tax_rate)}: {tax_source}")
 print(f"               D&A {pct(d_and_a_pct)} of revenue: {d_and_a_source}")
 if "sales_to_capital" not in ops:
     print(f"               Capex {pct(capex_pct)} of revenue: {capex_source}")
+    if capex_pct_terminal is None:
+        print("               Capex held at that level (set capex_pct_revenue_terminal to fade it)")
+    else:
+        print(f"               Capex moving in a straight line to {pct(capex_pct_terminal)} of revenue "
+              f"by {result['forecast'].index[-1]}: set in assumptions file")
 if rnd_pct is not None:
     print(f"               R&D {pct(rnd_pct)} of revenue, capitalized over {rnd_life} years")
 else:
@@ -198,6 +243,8 @@ print(f"  Beta                   {beta:>6.2f}   {beta_source}")
 print(f"  Equity risk premium    {pct(rates['equity_risk_premium']):>6}")
 print_note(rates.get("source", ""), indent=4)
 print(f"  Cost of equity         {pct(w['cost_of_equity']):>6}")
+if rating_detail is not None:
+    print(f"  Credit rating          {rating:>6}   {rating_detail}")
 print(f"  Pre-tax cost of debt   {pct(cost_of_debt):>6}   {debt_source}")
 print(f"                                  historical interest rate: {pct(ref['interest_rate'])}")
 print(f"  Debt weight            {pct(w['debt_weight']):>6}")
@@ -251,11 +298,16 @@ print(f"  Implied terminal EV/EBITDA   {result['implied_exit_multiple']:.1f}x")
 print(f"  Share of NOPAT reinvested     final forecast year {pct(result['final_year_reinvestment_rate'])}, "
       f"terminal {pct(result['terminal_reinvestment_rate'])} ({basis})")
 
-grid = sensitivity(inputs)
+roic_follows_wacc = "terminal_roic" not in growth  # it defaulted to WACC
+grid = sensitivity(inputs, roic_follows_wacc=roic_follows_wacc)
 grid.index = [f"WACC {w_:.1%}" for w_ in grid.index]
 grid.columns = [f"g {g_:.1%}" for g_ in grid.columns]
 print("\nSensitivity: value per share (USD), WACC down the side, terminal growth across")
 print(grid.map(lambda x: "n/a" if math.isnan(x) else f"{x:,.0f}").to_string())
+if roic_follows_wacc:
+    print("  Return on new capital equals each row's WACC (terminal_roic not set, so it defaults to WACC).")
+else:
+    print(f"  Return on new capital fixed at {pct(terminal_roic)} in every row (set in assumptions file).")
 
 implied = implied_growth(inputs, price["close"])
 print("\nReverse DCF")

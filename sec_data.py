@@ -48,7 +48,15 @@ METRIC_TAGS = {
     "short_term_debt": ["CommercialPaper", "ShortTermBorrowings"],
     "finance_lease_liabilities": ["FinanceLeaseLiability"],
     "minority_interest": ["MinorityInterest"],
-    "interest_expense": ["InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt"],
+    # Interest expense only: not cash paid (InterestPaid), not costs that include capitalized
+    # interest (InterestCostsIncurred), and not net figures that include interest income.
+    # Apple stopped tagging interest expense after FY2023, so it has none of these since then.
+    "interest_expense": [
+        "InterestExpense",
+        "InterestExpenseNonoperating",  # Microsoft and NVIDIA from FY2025
+        "InterestExpenseDebt",
+        "InterestAndDebtExpense",
+    ],
     "pretax_income": [
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
