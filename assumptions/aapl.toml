@@ -36,9 +36,9 @@ equity_risk_premium = 0.044
 credit_rating = "AA+"
 # These are fetched automatically unless you set them:
 # risk_free_rate = 0.051       # 10-year Treasury yield (from Bloomberg)
-# beta = 1.06                   # from yfinance
+# beta = 1.05                   # from yfinance
 # pretax_cost_of_debt = 0.055  # otherwise risk-free rate + the spread for the rating
 source = """
-Beta: Blume-adjusted, 0.67 x raw 1.09 (yfinance, 5Y monthly) + 0.33 x 1.0 = 1.06. 
+Beta: Blume-adjusted, 0.67 x raw 1.07 (yfinance, 5Y monthly) + 0.33 x 1.0 = 1.05.
 ERP: Damodaran implied ERP, November 2026.
 """
