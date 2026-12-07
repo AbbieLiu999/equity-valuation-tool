@@ -1,9 +1,10 @@
 """Run a DCF for one company using its assumptions file.
 
 Usage: python run_dcf.py AAPL
-       python run_dcf.py AAPL assumptions/AAPL_bull.toml
+       python run_dcf.py AAPL assumptions/aapl_bull.toml
 
-Reads assumptions/AAPL.toml unless another file is given. Needs internet for the risk-free rate,
+Reads assumptions/aapl.toml (the name is matched regardless of case) unless another file
+is given. Needs internet for the risk-free rate,
 credit spread and beta, unless they are set in the assumptions file.
 """
 import math
@@ -16,6 +17,7 @@ import pandas as pd
 
 import db
 import market_data
+from assumption_files import ASSUMPTIONS_DIR, find_assumptions, template_path
 from dcf import (MARGINAL_TAX_RATE, DCFInputs, calculate_wacc, fallback_tax_rate, growth_path,
                  historical_references, implied_growth, sanity_checks, sensitivity,
                  synthetic_rating, validate_assumptions, value)
@@ -42,14 +44,14 @@ def print_note(text, indent=15):
                             subsequent_indent=" " * indent))
 
 
-def use_or_fetch(assumed, fetch, label, ticker):
+def use_or_fetch(assumed, fetch, label, path):
     """Use the value set in the assumptions file, or fetch it. Stop with a clear message on failure."""
     if assumed is not None:
         return assumed, "set in assumptions file"
     try:
         return fetch()
     except Exception as error:
-        sys.exit(f"Could not fetch {label} ({error}). Set it in assumptions/{ticker}.toml instead.")
+        sys.exit(f"Could not fetch {label} ({error}). Set it in {path} instead.")
 
 
 def use_or_history(assumed, historical, key, path):
@@ -64,9 +66,18 @@ def use_or_history(assumed, historical, key, path):
 # ---------- Load assumptions and data ----------
 ticker = sys.argv[1].upper() if len(sys.argv) > 1 else "AAPL"
 # An optional second argument picks another assumptions file, e.g. a bull case.
-path = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("assumptions") / f"{ticker}.toml"
-if not path.exists():
-    sys.exit(f"No assumptions for {ticker}. Copy assumptions/TEMPLATE.toml to {path} and fill it in.")
+if len(sys.argv) > 2:
+    path = Path(sys.argv[2])
+    if not path.exists():
+        sys.exit(f"No assumptions file at {path}.")
+else:
+    try:
+        path = find_assumptions(ticker)
+    except ValueError as error:
+        sys.exit(f"Can't choose an assumptions file for {ticker}: {error}")
+    if path is None:
+        sys.exit(f"No assumptions for {ticker}. Copy {template_path()} to "
+                 f"{ASSUMPTIONS_DIR / (ticker.lower() + '.toml')} and fill it in.")
 try:
     with open(path, "rb") as file:
         a = tomllib.load(file)
@@ -110,9 +121,9 @@ capex_pct_terminal = ops.get("capex_pct_revenue_terminal")  # None: capex stays 
 
 # ---------- Discount rate ----------
 risk_free, risk_free_source = use_or_fetch(
-    rates.get("risk_free_rate"), market_data.get_risk_free_rate, "the risk-free rate", ticker)
+    rates.get("risk_free_rate"), market_data.get_risk_free_rate, "the risk-free rate", path)
 beta, beta_source = use_or_fetch(
-    rates.get("beta"), lambda: market_data.get_beta(ticker), "beta", ticker)
+    rates.get("beta"), lambda: market_data.get_beta(ticker), "beta", path)
 rating_detail = None  # printed above the cost of debt when a rating is used
 if "pretax_cost_of_debt" in rates:
     cost_of_debt, debt_source = rates["pretax_cost_of_debt"], "set in assumptions file"
@@ -140,7 +151,7 @@ else:
                  f"Set pretax_cost_of_debt in {path} instead.")
     rating_detail = f"{rating_source}; FRED spread bucket {bucket}"
     spread, spread_source = use_or_fetch(
-        None, lambda: market_data.get_credit_spread(rating), "the credit spread", ticker)
+        None, lambda: market_data.get_credit_spread(rating), "the credit spread", path)
     cost_of_debt = risk_free + spread
     debt_source = f"risk-free rate + {bucket} spread of {spread:.2%} ({spread_source})"
 
