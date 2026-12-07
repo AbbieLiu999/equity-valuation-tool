@@ -3,7 +3,8 @@ import math
 
 import pandas as pd
 
-from metrics import add_return_metrics, capitalized_rnd, incremental_roic, invested_capital
+from metrics import (add_return_metrics, capitalized_rnd, incremental_roic, invested_capital,
+                     rnd_coverage)
 from sec_data import METRIC_TAGS
 
 
@@ -68,3 +69,16 @@ def test_incremental_sales_to_capital():
     from metrics import incremental_sales_to_capital
     df = pd.DataFrame({"revenue": [100.0, 130.0], "capital": [50.0, 70.0]})
     assert math.isclose(incremental_sales_to_capital(df, "capital", 1), 30 / 20)
+
+def test_rnd_coverage_counts_earlier_years():
+    rnd = pd.Series([1.0] * 7, index=pd.to_datetime([f"{y}-12-31" for y in range(2019, 2026)]))
+    result = rnd_coverage(rnd, pd.Timestamp("2024-12-31"), life=5)
+    assert result["years_before"] == 5 and result["gaps"] == 0 and result["enough"]
+    assert not rnd_coverage(rnd, pd.Timestamp("2023-12-31"), life=5)["enough"]  # only 4 earlier
+
+
+def test_rnd_coverage_flags_a_missing_year():
+    years = [2017, 2018, 2019, 2021, 2022, 2023, 2024]  # 2020 missing
+    rnd = pd.Series([1.0] * len(years), index=pd.to_datetime([f"{y}-12-31" for y in years]))
+    result = rnd_coverage(rnd, pd.Timestamp("2024-12-31"), life=5)
+    assert result["gaps"] == 1 and not result["enough"]

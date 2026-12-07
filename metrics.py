@@ -145,6 +145,25 @@ def capitalized_rnd(rnd, life=5):
     return asset, amortization
 
 
+def rnd_coverage(rnd, first_period, life=5):
+    """Check there is enough consecutive R&D history to capitalize R&D from first_period on.
+
+    capitalized_rnd() shifts by row, not by date, so a missing year would silently misalign
+    the history. Returns a dict with the number of years of R&D before first_period, the
+    number of gaps (more than about a year between reported years) and whether that covers
+    the research asset (life - 1 earlier years) and amortization (life earlier years).
+    """
+    rnd = rnd.dropna()
+    before = rnd[rnd.index < first_period]
+    gaps = int((rnd.index.to_series().diff().dt.days > 400).sum())
+    return {
+        "years_before": len(before),
+        "gaps": gaps,
+        "first_reported": rnd.index[0] if len(rnd) else None,
+        "enough": gaps == 0 and len(before) >= life,
+    }
+
+
 def add_return_metrics(df, rnd_life=5):
     """Return a copy of df with NOPAT, invested capital and ROIC, as reported and R&D-adjusted.
 
@@ -162,6 +181,7 @@ def add_return_metrics(df, rnd_life=5):
     # R&D-adjusted: add back R&D, subtract its amortization, and add the research asset.
     research_asset, amortization = capitalized_rnd(df["rnd"], rnd_life)
     df["research_asset"] = research_asset
+    df["rnd_amortization"] = amortization
     # R&D stays fully tax-deductible, so the add-back isn't taxed (Damodaran's approach).
     df["nopat_adjusted"] = df["nopat"] + df["rnd"] - amortization
     df["invested_capital_adjusted"] = df["invested_capital"] + research_asset
