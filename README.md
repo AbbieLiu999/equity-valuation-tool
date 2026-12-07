@@ -33,7 +33,7 @@ Every section of the file also has a `source` line for writing down why a number
 - **R&D capitalization.** As an option, R&D is treated as an investment amortized over `rnd_life` years (Damodaran's approach). This moves it out of operating costs into reinvestment, leaving free cash flow unchanged but showing the real return on capital for research-heavy companies.
 - **ROIC history, operating and financing views.** `roic.py` shows ROIC as reported and with R&D capitalized, plus the return and sales-to-capital on new capital over five years, the reference figures for setting `terminal_roic` and `sales_to_capital`. `roic.py --history` breaks it down year by year and compares operating invested capital (working capital + PP&E + goodwill and intangibles) with the financing view (debt + equity − cash and securities), and shows the gap between them. It also checks that the R&D history is long enough and has no gaps.
 - **Sensitivity analysis.** Value per share over a grid of WACC and terminal growth. When `terminal_roic` defaults to WACC, each row's return on new capital follows that row's WACC; when you set it, it stays fixed. A line under the table says which.
-- **Reverse DCF.** What the current share price implies for four assumptions, each solved on its own with the others held at the file's values: constant revenue growth over the forecast, the target EBIT margin, the return on new capital after the forecast and WACC. When no value in the searched range reaches the price, the output says whether the price is above or below every value in that range. A growth × margin table shows value per share for each combination and marks those at or above the price.
+- **Reverse DCF.** What the current share price implies for five assumptions, each solved on its own with the others held at the file's values: constant revenue growth over the forecast, the target EBIT margin, the return on new capital after the forecast, WACC, and beta (WACC converted back through CAPM, with the risk-free rate, ERP, cost of debt and market weights unchanged). When no value in the searched range reaches the price, the output says whether the price is above or below every value in that range. A growth × margin table shows value per share for each combination and marks those at or above the price.
 - **Sanity checks.** Warnings for assumptions that are allowed but worth a second look: return on new capital above WACC forever, terminal growth above the risk-free rate, a terminal value above 85% of enterprise value, capex below D&A while revenue grows, a historical tax rate outside 0% to 40%, and balance sheet items counted as 0 because they weren't reported.
 
 ## Example output
@@ -89,6 +89,7 @@ Reverse DCF: what a price of 346.69 USD implies, changing one assumption at a ti
   Target EBIT margin                      58.3%   assumed 33.0%
   Return on new capital, terminal          none   the price is above every value from just above terminal growth to 1,000%; ...
   WACC                                     7.8%   assumed 9.6%
+  Beta                                     0.63   assumed 1.05: Blume-adjusted from raw beta 1.07 (yfinance, 5Y monthly)
 
 Value per share (USD): constant revenue growth across, target EBIT margin down the side
                      g 0%  g 5% g 10% g 15% g 20% g 25%
@@ -259,6 +260,30 @@ Expected gaps are handled quietly: a company that doesn't use a particular tag s
 About $53B of the EV gap comes from the price date. Roughly $80B comes from a deliberate choice: Yahoo's "total cash" of $56.7B includes only cash and short-term securities, while this tool also treats Apple's long-term marketable securities as cash. For P/E, Yahoo divides by diluted EPS, which uses the year's average diluted share count; because of Apple's buybacks, the current share count used here is lower than that average. Yahoo's "levered free cash flow" uses its own formula, so it isn't comparable to operating cash flow minus capex.
 
 **Regression checks.** After changing how filings are filtered, Apple's and Microsoft's valuations were rechecked and came out unchanged, confirming the change only filled gaps without affecting correct figures.
+
+## Case study: what Apple's price implies
+
+**The question.** With the assumptions in `assumptions/aapl.toml`, the model values Apple at about $207 a share, against a price of about $347 (7 December 2026). Rather than conclude that the stock is 40% overvalued, the reverse DCF asks what the market must be assuming to pay $347, changing one assumption at a time.
+
+**Growth.** *Data:* the price implies revenue growth of 17.4% a year for five years. Apple's revenue grew 2.0%, 6.4% and 15.1% in FY2024, FY2025 and FY2026 (SEC filings, via this tool), FY2026 coinciding with a new iPhone cycle that included the first foldable iPhone. Since FY2013, Apple has grown faster than 17.4% in only two years, FY2015 (27.9%) and FY2021 (33.3%), never two years running, and in the data back to FY2008 it has never done so five years in a row. *Reading:* the price would need five consecutive years of growth Apple hasn't achieved since the early iPhone years, starting from a much larger base. Growth alone is an unlikely explanation.
+
+**Margin.** *Data:* the price implies a 58% EBIT margin, against 33.0% in FY2026. Services gross margin was about 74% to 76% over FY2024 to FY2026 and products about 37% to 39%, with services about 25% to 26% of revenue (Apple's quarterly results, products and services breakdown). *Estimate:* if services rose to 35% of revenue, the blended gross margin would rise by about 3.5 percentage points (for example 0.255 × 75% + 0.745 × 38% = 47.4%, against 0.35 × 75% + 0.65 × 38% = 50.9%). With operating expenses held at the same share of revenue, the EBIT margin would move from 33% to roughly 36.5%. This is a rough estimate, not a forecast. *Reading:* a shift in mix can't come close to 58%, so the margin can't explain the price either.
+
+**Risk.** *Data:* the price implies a WACC of 7.8%, against 9.6% in the model. With the risk-free rate (5.08%, FRED 10-year Treasury yield), the equity risk premium and the cost of debt unchanged, that corresponds to a beta of 0.63, against the 1.05 the model uses (raw 5-year monthly beta of 1.07 from Yahoo Finance, Blume-adjusted). The equity risk premium of 4.4% is in line with Damodaran's monthly implied ERP for the S&P 500, January–July 2026, about 4.2% to 4.8%. *Reading:* the market as a whole isn't priced unusually; the gap is specific to Apple. Of the four assumptions, only the discount rate closes the gap with a value that is in a plausible range on its own.
+
+**Interpretation.** The market appears to be paying a premium for Apple's predictability, pricing it more like a low-risk asset than its measured beta suggests. This is an interpretation, not a conclusion: the reverse DCF changes one assumption at a time, and some mix of somewhat higher growth, margin and a lower discount rate (see the growth × margin table) could also explain the price. The question worth debating is whether low-risk pricing is justified, for example by the durability of the installed base and services revenue, or whether a beta near 0.6 understates the risk in hardware cycles, regulation and China.
+
+**The two scenarios.** `assumptions/aapl_low_risk.toml` is a copy of `aapl.toml` with only the beta changed, to the implied 0.63.
+
+| Scenario | Beta | WACC | Value per share | vs price ($346.69) |
+|---|---:|---:|---:|---:|
+| Base (`aapl.toml`) | 1.05 (fetched) | 9.6% | $207.28 | −40.2% |
+| Market-implied low risk (`aapl_low_risk.toml`) | 0.63 (set) | 7.8% | $346.68 | −0.0% |
+
+```bash
+python run_dcf.py AAPL
+python run_dcf.py AAPL assumptions/aapl_low_risk.toml
+```
 
 ## Case studies
 
