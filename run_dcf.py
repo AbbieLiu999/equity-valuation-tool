@@ -361,6 +361,14 @@ reverse = {
     "margin": reverse_dcf(inputs, target, "margin"),
     "roic": reverse_dcf(inputs, target, "roic"),
     "wacc": reverse_dcf(inputs, target, "wacc", roic_follows_wacc),
+    # Beta moves only the cost of equity; the risk-free rate, ERP, cost of debt and market
+    # weights stay as used above.
+    "beta": reverse_dcf(inputs, target, "beta", roic_follows_wacc, capital={
+        "risk_free_rate": risk_free,
+        "equity_risk_premium": rates["equity_risk_premium"],
+        "after_tax_cost_of_debt": w["after_tax_cost_of_debt"],
+        "debt_weight": w["debt_weight"],
+    }),
 }
 implied = {key: r["implied"] for key, r in reverse.items()}
 rows = [
@@ -371,16 +379,21 @@ rows = [
      f"assumed {pct(terminal_roic)} ({basis}), {roic_source}"),
     ("wacc", "WACC", f"assumed {pct(w['wacc'])}"
      + ("; return on new capital moves with it" if roic_follows_wacc else "")),
+    ("beta", "Beta", f"assumed {beta:.2f}: {beta_source}"),
 ]
 range_labels = {"roic": "just above terminal growth", "wacc": "just above terminal growth"}
+number = {"beta": lambda x: f"{x:.2f}"}  # every other variable is a rate
 print(f"\nReverse DCF: what a price of {target:.2f} USD implies, changing one assumption at a time")
 print("  (everything else as in the assumptions file)")
 for key, label, assumed_text in rows:
     r = reverse[key]
     if r["implied"] is not None:
-        print(f"  {label:<38}{pct(r['implied']):>7}   {assumed_text}")
+        print(f"  {label:<38}{number.get(key, pct)(r['implied']):>7}   {assumed_text}")
         continue
-    searched = f"{range_labels.get(key, f'{r["low"]:.0%}')} to {r['high']:,.0%}"
+    if key == "beta":
+        searched = f"{r['low']:.2f} to {r['high']:.2f}"
+    else:
+        searched = f"{range_labels.get(key, f'{r["low"]:.0%}')} to {r['high']:,.0%}"
     side = "above" if max(r["value_at_low"], r["value_at_high"]) < target else "below"
     print(f"  {label:<38}{'none':>7}   the price is {side} every value from {searched}; {assumed_text}")
 

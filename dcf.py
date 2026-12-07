@@ -388,17 +388,41 @@ IMPLIED_WACC_MAX = 0.30
 ABOVE_GROWTH = 1e-4
 
 
-def reverse_dcf(inputs, price, variable, roic_follows_wacc=False):
+def beta_for_wacc(wacc, risk_free_rate, equity_risk_premium, after_tax_cost_of_debt, debt_weight):
+    """Invert calculate_wacc(): the beta that gives this WACC, with the other inputs fixed.
+
+    The weights stay at market values, since the share price (and so the equity value) is given.
+    """
+    cost_of_equity = (wacc - debt_weight * after_tax_cost_of_debt) / (1 - debt_weight)
+    return (cost_of_equity - risk_free_rate) / equity_risk_premium
+
+
+def reverse_dcf(inputs, price, variable, roic_follows_wacc=False, capital=None):
     """Reverse DCF for one variable, with every other assumption as given.
 
     variable: "growth" (constant yearly revenue growth over the forecast), "margin" (target
-    EBIT margin), "roic" (return on new capital after the forecast) or "wacc".
-    roic_follows_wacc: for "wacc", move the return on new capital with it, for when
-    terminal_roic defaulted to WACC (as in the sensitivity table).
+    EBIT margin), "roic" (return on new capital after the forecast), "wacc" or "beta".
+    roic_follows_wacc: for "wacc" and "beta", move the return on new capital with WACC, for
+    when terminal_roic defaulted to WACC (as in the sensitivity table).
+    capital: for "beta", the other WACC inputs as keyword arguments of beta_for_wacc()
+    (risk_free_rate, equity_risk_premium, after_tax_cost_of_debt, debt_weight). Beta only
+    moves WACC, so it is solved as a WACC and converted; the range is the WACC range in beta.
     Returns a dict: implied (None if the price can't be reached in the range searched), low and
     high (the range), and value_at_low / value_at_high (value per share at each end), which
     show which way the price falls outside the range.
     """
+    if variable == "beta":
+        if capital is None:
+            raise ValueError("the beta reverse DCF needs the other WACC inputs (capital)")
+        result = reverse_dcf(inputs, price, "wacc", roic_follows_wacc)
+        to_beta = lambda wacc: beta_for_wacc(wacc, **capital)
+        return {
+            **result,
+            "implied": None if result["implied"] is None else to_beta(result["implied"]),
+            "low": to_beta(result["low"]),
+            "high": to_beta(result["high"]),
+        }
+
     years = len(inputs.growth_rates)
     floor = inputs.terminal_growth + ABOVE_GROWTH
     if variable == "growth":

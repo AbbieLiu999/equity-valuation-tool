@@ -428,7 +428,7 @@ def test_reverse_dcf_says_which_way_an_unreachable_price_misses():
     result = reverse_dcf(inputs, price=1e6, variable="wacc", roic_follows_wacc=True)
     assert result["implied"] is None and result["value_at_low"] < 1e6
     with pytest.raises(ValueError, match="unknown"):
-        reverse_dcf(inputs, price=10, variable="beta")
+        reverse_dcf(inputs, price=10, variable="tax_rate")
 
 
 def test_growth_margin_grid_matches_single_runs_and_rises_on_both_axes():
@@ -439,3 +439,34 @@ def test_growth_margin_grid_matches_single_runs_and_rises_on_both_axes():
     assert math.isclose(grid.loc[0.20, 0.05], expected)
     assert (grid.diff(axis=1).iloc[:, 1:] > 0).all().all()  # higher growth, higher value
     assert (grid.diff(axis=0).iloc[1:] > 0).all().all()     # higher margin, higher value
+
+
+# ---------- Reverse DCF on beta ----------
+
+CAPITAL = {"risk_free_rate": 0.04, "equity_risk_premium": 0.05,
+           "after_tax_cost_of_debt": 0.04, "debt_weight": 0.10}
+
+
+def test_beta_for_wacc_inverts_calculate_wacc():
+    from dcf import beta_for_wacc
+    w = calculate_wacc(risk_free_rate=0.04, beta=1.2, equity_risk_premium=0.05,
+                       pretax_cost_of_debt=0.05, tax_rate=0.20, equity_value=900, debt=100)
+    assert math.isclose(beta_for_wacc(w["wacc"], 0.04, 0.05, w["after_tax_cost_of_debt"],
+                                      w["debt_weight"]), 1.2)
+
+
+def test_implied_beta_gives_back_the_price():
+    from dcf import beta_for_wacc, reverse_dcf
+    # Build inputs whose WACC comes from a beta of 0.8, value them, then solve from another WACC.
+    wacc_at = lambda b: 0.9 * (0.04 + b * 0.05) + 0.1 * 0.04
+    price = value(make_inputs(wacc=wacc_at(0.8)))["per_share"]
+    result = reverse_dcf(make_inputs(wacc=wacc_at(1.2)), price, "beta", capital=CAPITAL)
+    assert math.isclose(result["implied"], 0.8, abs_tol=1e-6)
+    assert result["low"] < result["high"]  # beta range runs the same way as the WACC range
+    assert math.isclose(result["high"], beta_for_wacc(0.30, **CAPITAL))
+
+
+def test_beta_reverse_dcf_needs_the_other_wacc_inputs():
+    from dcf import reverse_dcf
+    with pytest.raises(ValueError, match="capital"):
+        reverse_dcf(make_inputs(), price=10, variable="beta")
