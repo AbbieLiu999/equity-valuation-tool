@@ -1,66 +1,103 @@
 # Equity Valuation Tool
 
-An automated equity valuation pipeline for US-listed companies. It pulls financial statements directly from SEC EDGAR, cleans inconsistent XBRL data, stores every number in a SQLite database together with the filing it came from, and calculates profitability metrics, an enterprise value bridge and valuation multiples.
+A DCF valuation tool for US-listed companies, built on financial statements pulled directly from SEC EDGAR. Its core design: every assumption that can be taken from data or market consensus (the risk-free rate, beta, credit spreads, historical tax and capex ratios, a synthetic credit rating) is filled in automatically, and the output says where each value came from. Only the judgment calls, such as revenue growth, the target margin and the equity risk premium, are left for you to set, in a small assumptions file for each company.
 
-I built this after working in equity investment, to automate the parts of company analysis I used to do by hand: pulling numbers out of 10-Ks, reconciling definitions across companies, and building EV bridges. Most of the interesting work turned out to be in the details: XBRL tags that change over the years, companies that report the same line item in different ways, and valuation definitions that have to stay consistent between the numerator and the denominator.
+I built this after working in equity investment, to automate the parts of company analysis I used to do by hand: pulling numbers out of 10-Ks, reconciling definitions across companies, building EV bridges and filling in the mechanical inputs of a DCF. Most of the interesting work turned out to be in the details: XBRL tags that change over the years, companies that report the same line item in different ways, and valuation definitions that have to stay consistent between the numerator and the denominator.
+
+## Where each assumption comes from
+
+Assumptions live in `assumptions/<ticker>.toml`. Anything you set in the file always wins; anything you leave out is filled in by one of the rules below, and `run_dcf.py` prints the source next to every value.
+
+| Source type | Assumption | How it is set when left out |
+|---|---|---|
+| **Fetched (market data)** | Risk-free rate | 10-year Treasury yield from FRED |
+| | Beta | Yahoo Finance 5-year monthly beta, Blume-adjusted (0.67 × raw + 0.33) |
+| | Credit spread | ICE BofA corporate bond spread for the rating's bucket (AAA, AA, A, BBB) from FRED |
+| | Share price, share count, balance sheet | Yahoo Finance; SEC filings (latest cover page and fiscal year-end balance sheet) |
+| **Historical default** | `tax_rate` | 3-year average effective tax rate; a 25% marginal rate if that average is outside 0% to 40% |
+| | `d_and_a_pct_revenue`, `capex_pct_revenue` | 3-year averages as a share of revenue |
+| **Rule-derived** | `credit_rating` | Synthetic rating from interest coverage (EBIT / interest expense) using Damodaran's table for large non-financial companies. Zero interest expense gives AAA; missing interest expense stops the run and asks for a rating |
+| | `terminal` (perpetual growth) | Equal to the risk-free rate |
+| | `terminal_roic` (return on new capital after the forecast) | Equal to WACC, so growth after the forecast adds no value |
+| | `capex_pct_revenue_terminal` | Not set: capex stays at its starting share of revenue. Set: capex moves in a straight line to it |
+| **Your judgment** | `horizon_years`, `near_term` growth, `ebit_margin_target`, `equity_risk_premium` | Required |
+| | Reinvestment: `sales_to_capital`, or `nwc_pct_revenue_change` | Required (one of the two). `roic.py` shows the historical figures to anchor on |
+| | `rnd_pct_revenue`, `rnd_life` | Optional: set them to capitalize R&D, leave them out to expense it |
+| | `non_operating_investments_value` | Optional: not set, equity-method and strategic investments add nothing (their book values are shown for reference) |
+
+Every section of the file also has a `source` line for writing down why a number was chosen, and the output prints it under the values.
+
+## Features
+
+- **DCF.** Revenue growth fades in a straight line from near-term rates to terminal growth, and the EBIT margin moves to its target by the final year. Free cash flow to the firm is discounted at a CAPM-based WACC that uses market weights. The terminal value uses the value driver formula, NOPAT × (1 + g) × (1 − g / ROIC) / (WACC − g), so the reinvestment needed for growth is always tied to the return on new capital. Reinvestment can be set directly (capex and working capital) or linked to growth through sales-to-capital.
+- **R&D capitalization.** As an option, R&D is treated as an investment amortized over `rnd_life` years (Damodaran's approach). This moves it out of operating costs into reinvestment, leaving free cash flow unchanged but showing the real return on capital for research-heavy companies.
+- **ROIC history, operating and financing views.** `roic.py` shows ROIC as reported and with R&D capitalized, plus the return and sales-to-capital on new capital over five years, the reference figures for setting `terminal_roic` and `sales_to_capital`. `roic.py --history` breaks it down year by year and compares operating invested capital (working capital + PP&E + goodwill and intangibles) with the financing view (debt + equity − cash and securities), and shows the gap between them. It also checks that the R&D history is long enough and has no gaps.
+- **Sensitivity analysis.** Value per share over a grid of WACC and terminal growth. When `terminal_roic` defaults to WACC, each row's return on new capital follows that row's WACC; when you set it, it stays fixed. A line under the table says which.
+- **Reverse DCF.** The constant revenue growth over the forecast that would justify the current share price, holding every other assumption.
+- **Sanity checks.** Warnings for assumptions that are allowed but worth a second look: return on new capital above WACC forever, terminal growth above the risk-free rate, a terminal value above 85% of enterprise value, capex below D&A while revenue grows, a historical tax rate outside 0% to 40%, and balance sheet items counted as 0 because they weren't reported.
 
 ## Example output
 
+A shortened `run_dcf.py` run for Apple. Growth, margin and reinvestment come from `assumptions/aapl.toml`, with the reasoning for each in its `source` lines; the risk-free rate, beta and credit spread are fetched.
+
 ```
-$ python show.py AAPL
-Apple Inc. (SIC 3571: Electronic Computers)
+$ python run_dcf.py AAPL
+Apple Inc.: DCF valuation
+Valuation date 2026-12-07, price 346.69 USD. Amounts in USD billions.
 
-Key figures (USD billions):
-period_end           2022-09-24  2023-09-30  2024-09-28  2025-09-27  2026-09-26
-revenue                   394.3       383.3       391.0       416.2       478.8
-ebitda                    130.5       125.8       134.7       144.7       171.5
-net_income                 99.8        97.0        93.7       112.0       132.2
-operating_cash_flow       122.2       110.5       118.3       111.5       145.1
-capex                      10.7        11.0         9.4        12.7         9.0
-fcf                       111.4        99.6       108.8        98.8       136.1
+Assumptions (assumptions/aapl.toml)
+  Growth       near term 7.0%, 5.0%; terminal 5.2%, return on new capital 37.0% (R&D capitalized)
+               Terminal growth 5.2%: set in assumptions file
+               Return on new capital 37.0%: set in assumptions file
+               Near-term growth: Consistent with growth guidance.
+               ...
+  Operations   EBIT margin to 33.0%, tax 16.0%, D&A 2.8%, reinvestment = extra revenue / 1.26 (sales-to-capital, R&D capitalized)
+               R&D 9.5% of revenue, capitalized over 5 years
+               Sales-to-capital: 1.26 on new capital over FY2021-26, R&D capitalized (roic.py).
+  Last 3 years EBIT margin 32.2%, D&A 2.8%, capex 2.5%, tax rate 18.9%, R&D 8.6%
 
-Ratios (%):
-period_end        2022-09-24  2023-09-30  2024-09-28  2025-09-27  2026-09-26
-revenue_growth           7.8        -2.8         2.0         6.4        15.1
-operating_margin        30.3        29.8        31.5        32.0        33.0
-ebitda_margin           33.1        32.8        34.4        34.8        35.8
-net_margin              25.3        25.3        24.0        26.9        27.6
-fcf_margin              28.3        26.0        27.8        23.7        28.4
-fcf_conversion         111.7       102.7       116.1        88.2       102.9
+Discount rate
+  Risk-free rate           5.1%   FRED 10-year Treasury yield, 2026-12-03
+  Beta                     1.05   Blume-adjusted from raw beta 1.07 (yfinance, 5Y monthly)
+  Equity risk premium      4.4%
+    ERP: Damodaran implied ERP, November 2026.
+  Cost of equity           9.7%
+  Credit rating             AA+   set in assumptions file; FRED spread bucket AA
+  Pre-tax cost of debt     5.8%   risk-free rate + AA spread of 0.68% (FRED ICE BofA AA spread, 2026-12-04)
+  WACC                     9.6%
 
-Valuation (USD billions)
-  Price 352.78 USD on 2026-11-16 (yfinance), 14.53B shares as of 2026-10-23
-  Balance sheet and earnings: fiscal year ending 2026-09-26
+Valuation
+  PV of forecast cash flows        562.6
+  PV of terminal value           2,394.2   (81% of enterprise value)
+  = Enterprise value             2,956.8
+  - Debt, leases, minority          81.6
+  + Cash and securities            136.9
+  = Equity value                 3,012.2
 
-  Market cap                   5,126.7
-  + Long-term debt                78.1
-  + Short-term debt                2.0
-  + Finance leases                 1.5
-  + Minority interest              0.0
-  - Cash                          36.3
-  - Marketable securities        100.6
-  = Enterprise value           5,071.3
+  Value per share   207.28 USD vs price 346.69 USD  (-40.2%)
 
-  EV/EBITDA    29.6x
-  EV/EBIT      32.1x
-  EV/Revenue   10.6x
-  P/E          38.8x
-  FCF yield    2.7%
+Sensitivity: value per share (USD), WACC down the side, terminal growth across
+           g 4.2% g 4.7% g 5.2% g 5.7% g 6.2%
+WACC 8.6%     219    240    266    301    351
+WACC 9.6%     180    192    207    226    251
+WACC 10.6%    152    161    170    182    196
+  Return on new capital fixed at 37.0% in every row (set in assumptions file).
 
-  No data found, counted as 0: minority_interest
+Reverse DCF
+  To justify 346.69 USD, revenue would need to grow about 17.4% a year for 5 years,    <-- read this first
+  keeping your margin, reinvestment and terminal assumptions.
+
+Checks
+  - Return on new capital (37%) stays above WACC (9.6%) forever, which assumes a lasting
+    competitive advantage. ...
+  - Terminal growth (5.20%) is above the risk-free rate (5.08%). Few companies can outgrow the economy forever.
 ```
 
-## What it does
-
-| Stage | What happens |
-|---|---|
-| Fetch | Downloads XBRL financial data, company details (name, industry code, fiscal year end) and the latest share count from SEC EDGAR, and the latest share price from Yahoo Finance |
-| Clean | Keeps annual figures only, uses the most recently filed value when a number is restated, and merges XBRL tags that companies switch between over time |
-| Store | Saves everything in SQLite in long format, with the source XBRL tag, accession number and filing date for every value |
-| Analyze | Calculates EBITDA, margins, free cash flow, growth, an EV bridge and valuation multiples, and flags financial companies where these metrics don't apply |
-| Test | 14 unit tests cover the cleaning rules and every calculation, including edge cases like gaps in the data and loss-making years |
+**The reverse DCF line shows what the current price implies.** Instead of asking what Apple is worth under these assumptions, it asks what you would have to believe to pay today's price: keeping the 33% margin, the reinvestment rate and the terminal assumptions, revenue would need to grow about 17.4% a year for five years, against the 7% and 5% in the file. That gap is usually a more useful thing to argue about than the −40% headline, because it turns the valuation into a single question about growth that can be checked against guidance and history.
 
 ## Quick start
+
+Needs Python 3.11 or later (for `tomllib`).
 
 ```bash
 git clone https://github.com/AbbieLiu999/equity-valuation-tool.git
@@ -74,23 +111,40 @@ The SEC requires contact information in every request. Open `sec_data.py` and re
 
 ```bash
 python update_data.py AAPL MSFT NVDA   # download data (needs internet)
-python show.py MSFT                    # metrics and valuation (works offline)
 python update_data.py                  # refresh every company already stored
+python show.py MSFT                    # metrics, EV bridge and multiples (works offline)
+python roic.py MSFT                    # ROIC summary: reference figures for the assumptions
+python roic.py MSFT --history          # year by year, operating and financing views
+python roic.py MSFT --history --years 5 --rnd-life 3
 python -m pytest                       # run the tests
 ```
+
+To value a company, copy `assumptions/template.toml` to `assumptions/<ticker>.toml`, fill in the judgment calls, and delete any line you want filled in automatically. The template's comments explain each key. The file name is matched regardless of case, so `run_dcf.py MSFT` finds `assumptions/msft.toml` on Linux as well as on macOS and Windows.
+
+```bash
+python run_dcf.py MSFT                              # uses the company's assumptions file
+python run_dcf.py MSFT assumptions/msft_bull.toml   # or any other file, e.g. a bull case
+```
+
+`run_dcf.py` needs internet for the risk-free rate, beta and credit spread, unless they are set in the file.
 
 ## Project structure
 
 | File | Responsibility |
 |---|---|
 | `sec_data.py` | Fetches and cleans data from SEC EDGAR; defines which XBRL tags map to each metric |
-| `market_data.py` | Fetches share prices; kept separate so the price source is easy to replace |
+| `market_data.py` | Share prices and beta (Yahoo Finance), the risk-free rate and credit spreads (FRED); kept separate so sources are easy to replace |
 | `db.py` | Creates the SQLite tables and handles all saving and loading |
-| `metrics.py` | All calculations: derived metrics, EV bridge and multiples |
+| `metrics.py` | Derived metrics, the EV bridge and multiples, invested capital (operating and financing), capitalized R&D and ROIC |
+| `dcf.py` | The DCF model: forecast, terminal value, WACC, sensitivity, reverse DCF, synthetic rating, assumption validation and sanity checks. Pure calculations, no files or internet |
+| `run_dcf.py` | Command-line entry point for a DCF: loads assumptions, fills in defaults with their sources, prints the result |
+| `assumption_files.py` | Finds a company's assumptions file regardless of the case of its name |
+| `roic.py` | Command-line entry point for ROIC, as a summary or a year-by-year history |
 | `update_data.py` | Command-line entry point to download and store data |
-| `show.py` | Command-line entry point to display a company's metrics and valuation |
+| `show.py` | Command-line entry point to display a company's metrics and valuation multiples |
+| `assumptions/` | One assumptions file per company, plus `template.toml` |
 | `explore.py` | Helper used to investigate which XBRL tags a company reports |
-| `tests/` | Unit tests for the cleaning logic and the calculations |
+| `tests/` | Unit tests for the cleaning logic, every calculation and the assumption rules |
 
 ## Design
 
@@ -100,16 +154,21 @@ python -m pytest                       # run the tests
 update_data.py -> sec_data.py (SEC EDGAR) ----+
                -> market_data.py (Yahoo) -----+-> db.py -> valuation.db
 
-show.py -> db.py -> metrics.py -> terminal output
+show.py, roic.py -> db.py -> metrics.py -> terminal output
+run_dcf.py -> assumptions/<ticker>.toml + db.py + market_data.py (FRED, Yahoo) -> dcf.py -> terminal output
 ```
 
-Downloading and analyzing are deliberately separate. `update_data.py` is the only part that needs the internet; `show.py` reads from the local database, so it runs instantly and offline, and never sends unnecessary requests to the SEC.
+Downloading and analyzing are deliberately separate. `update_data.py` downloads the filings; `show.py` and `roic.py` read only from the local database, so they run instantly and offline and never send unnecessary requests to the SEC. `run_dcf.py` also reads from the database, and only goes online for the market inputs it isn't given.
+
+### Assumptions with sources
+
+The DCF separates two kinds of input. Mechanical inputs, which an analyst would look up rather than decide, are fetched or derived by a stated rule. Judgment calls stay in the assumptions file, where each section has a `source` line and changes are tracked in Git. Defaults never hide: every value is printed with where it came from ("set in assumptions file", "3-year historical average", "FRED 10-year Treasury yield, 2026-12-03"), and a value that can't be derived reliably stops the run with a clear message rather than being guessed. For example, a company that doesn't report interest expense is asked for a credit rating instead of being rated as debt-free.
 
 ### Cleaning XBRL data
 
 SEC data is far less tidy than it looks. Four problems shaped the cleaning logic.
 
-**Companies use different tags for the same item, and change them over time.** Apple reported revenue as `SalesRevenueNet` until ASC 606 took effect, then switched to `RevenueFromContractWithCustomerExcludingAssessedTax`. Each metric therefore maps to a priority-ordered list of tags: the highest-priority tag wins for any given year, and lower-priority tags only fill gaps. Apple's 20-year revenue history ends up drawing on three different tags.
+**Companies use different tags for the same item, and change them over time.** Apple reported revenue as `SalesRevenueNet` until ASC 606 took effect, then switched to `RevenueFromContractWithCustomerExcludingAssessedTax`. Each metric therefore maps to a priority-ordered list of tags: the highest-priority tag wins for any given year, and lower-priority tags only fill gaps. Apple's 20-year revenue history ends up drawing on three different tags. Interest expense is another example: Microsoft and NVIDIA moved from `InterestExpense` to `InterestExpenseNonoperating` in fiscal 2025, while Apple stopped tagging interest expense after fiscal 2023.
 
 **The same number appears in many filings.** Every 10-K repeats prior years as comparatives, and those comparatives may be restated. For each period, the value from the most recently filed report is kept.
 
@@ -147,7 +206,7 @@ GROUP BY c.ticker, f.source_tag;
 
 ### Error handling
 
-Expected gaps are handled quietly: a company that doesn't use a particular tag simply has no data for it. Real errors stop the program with a clear message, such as a rejected request or an unknown ticker. Two cases sit in between. A failed share price lookup prints a warning but keeps the SEC data that was already saved, because the price source is unofficial and occasionally unavailable. Items missing from the EV bridge are counted as zero, since many companies simply don't have them (Apple has no minority interest), but they are always listed in the output so that a real gap is never hidden.
+Expected gaps are handled quietly: a company that doesn't use a particular tag simply has no data for it. Real errors stop the program with a clear message, such as a rejected request, an unknown ticker or an assumptions file with a missing or mistyped value (for example 5 typed instead of 0.05). Two cases sit in between. A failed share price lookup prints a warning but keeps the SEC data that was already saved, because the price source is unofficial and occasionally unavailable. Items missing from the EV bridge are counted as zero, since many companies simply don't have them (Apple has no minority interest), but they are always listed in the output so that a real gap is never hidden.
 
 ## Methodology and data notes
 
@@ -155,15 +214,18 @@ Expected gaps are handled quietly: a company that doesn't use a particular tag s
 |---|---|---|
 | EBITDA | Operating income plus D&A, with no add-back for stock-based compensation | Stock-based compensation is a real cost to shareholders, even though many companies' adjusted EBITDA excludes it |
 | D&A | Reported total D&A; if not reported, depreciation plus intangible asset amortization | Microsoft reports "depreciation, amortization, and other" under a company-specific tag that the SEC API doesn't provide. Its finance lease assets are included in property and equipment, so their amortization is already part of depreciation and isn't added separately |
-| Free cash flow | Operating cash flow minus capital expenditures | A simple measure for historical analysis; the DCF will use unlevered free cash flow. Microsoft's capex excludes data centers obtained through finance leases, so its free cash flow is overstated |
+| Free cash flow | Historical: operating cash flow minus capital expenditures. DCF: unlevered free cash flow (NOPAT + D&A − capex − working capital) | Microsoft's capex excludes data centers obtained through finance leases, so its historical free cash flow is overstated |
 | Capex | Purchases of property and equipment; falls back to purchases of productive assets | NVIDIA's fallback tag also includes intangible asset purchases (small in practice). Its FY2013 to FY2021 capex uses a company-specific tag and is left blank |
 | Growth | Calculated only when the prior year in the data is about one year earlier | Prevents a gap in the data from making a multi-year change look like a single year |
 | Ratios on losses | FCF conversion and multiples are left blank when the denominator is zero or negative | A ratio on negative earnings is meaningless and easily misread |
-| Financial companies | Companies with SIC codes 6000 to 6799 are identified and excluded from EV-based metrics | Banks' debt is mostly deposits, their raw material, so EV, EBITDA and free cash flow don't apply. They need P/B and ROE instead |
+| Financial companies | Companies with SIC codes 6000 to 6799 are identified and excluded from EV-based metrics and the DCF | Banks' debt is mostly deposits, their raw material, so EV, EBITDA and free cash flow don't apply. They need P/B and ROE instead |
 | Share count | Basic shares outstanding from the latest 10-K or 10-Q cover page | Not fully diluted for options and RSUs |
-| Cash | Cash, plus current and non-current marketable securities; strategic equity investments are excluded | High-grade securities can be sold at any time, while strategic stakes (such as Microsoft's equity investments) are illiquid or held for business reasons |
+| Cash | Cash, plus current and non-current marketable securities, at carrying value (fair value for available-for-sale securities) | High-grade securities can be sold at any time |
+| Non-operating investments | Equity-method and other long-term (mostly strategic) investments are shown at book value but not added to equity value, unless `non_operating_investments_value` is set | They are illiquid or held for business reasons, and their income sits below operating income, so they are in neither the cash flows nor the bridge. The two tags can overlap, so they aren't added together |
 | Debt | Total long-term debt if reported, otherwise current plus non-current portions; plus commercial paper or other short-term borrowings | Short-term debt takes the first tag found, so a company with both commercial paper and other borrowings may be understated |
-| Leases | Finance lease liabilities are included in EV; operating lease liabilities are not | Under ASC 842, operating lease costs are deducted before EBITDA, while finance lease costs (amortization and interest) are not, so this keeps EV and EBITDA consistent |
+| Leases | Finance lease liabilities are included in EV and debt; operating lease liabilities are not | Under ASC 842, operating lease costs are deducted before EBITDA, while finance lease costs (amortization and interest) are not, so this keeps EV and EBITDA consistent |
+| Invested capital | Operating: working capital (excluding cash, securities and short-term debt) + net PP&E + goodwill and intangibles. Financing: debt + equity (incl. minority interest) − cash and securities | Goodwill is included, so ROIC reflects what was paid for acquisitions. ROIC uses the average of opening and closing capital and is left blank when that average isn't positive |
+| Cost of debt | Risk-free rate plus the FRED spread for the rating's broad bucket (A+, A and A− all use A) | Synthetic ratings below BBB− have no spread series here, so the run asks for `pretax_cost_of_debt` instead |
 | Timing | Current share price, but balance sheet and earnings from the latest fiscal year | This creates a timing mismatch, largest for NVIDIA, whose fiscal year ended in January 2026 while it grew revenue 65% that year. Trailing twelve-month figures are planned |
 
 ## Validation
@@ -186,7 +248,7 @@ About $53B of the EV gap comes from the price date. Roughly $80B comes from a de
 
 ## Case studies
 
-These came up while building and checking the tool, and show why the details matter.
+These came up while building and checking the tool, and show why the details matter. Multiples use prices from 16 November 2026.
 
 **EBITDA flatters capital-intensive companies.** On EV/EBITDA, Microsoft looks far cheaper than Apple. Microsoft's D&A is 11.8% of revenue against Apple's 2.8%, so the picture reverses on free cash flow:
 
@@ -199,23 +261,25 @@ These came up while building and checking the tool, and show why the details mat
 
 **Microsoft's finance leases now exceed its traditional debt.** At the end of FY2026, Microsoft had $66.6B of finance lease liabilities against $40.3B of long-term debt, as it increasingly leases data centers rather than borrowing to build them. Leaving finance leases out of EV would significantly understate its leverage.
 
+**Two views of invested capital.** For Microsoft, ROIC is 36.4% on operating invested capital and 30.9% on the financing view in FY2026. The financing side is $68B larger: that gap is what the operating view leaves out, such as operating lease assets, deferred taxes and equity investments. Goodwill and intangibles are about $120B of the $404B operating base. Apple's operating invested capital was negative in FY2024 because its current operating liabilities exceed its current operating assets, so its ROIC on either view is huge and says little on its own.
+
 **Normalizing one-off items.** Microsoft's FY2026 net margin jumped 4.2 percentage points while its operating margin rose only 1.2 points. The 10-K shows net pre-tax gains of $6.5B related to OpenAI's recapitalization in FY2026, after net losses of $4.8B in FY2025. Adjusting both years (assuming a 19% tax rate) brings net income growth down from 31% to about 22%, and raises the P/E from 28.8x to about 30x. EV/EBITDA and EV/EBIT are unaffected, because these items sit below operating income.
 
 **A balance that only appears in quarterly reports.** After adding the right tag for NVIDIA's marketable securities, the number of stored rows didn't change at all, which revealed that the tag still wasn't being picked up. Checking each data point's source showed that NVIDIA's fiscal year end balance appears under that tag only as a comparative in later 10-Qs. The fix was to accept balance sheet values from 10-Qs, while still requiring income and cash flow figures to come from 10-Ks.
 
 ## Limitations and roadmap
 
-The next steps are a DCF model with a perpetual growth terminal value, a reverse DCF that shows the growth rate implied by the current share price, and a Streamlit dashboard where every figure links to the filing it came from.
+Next steps are trailing twelve-month earnings and the most recent quarter's balance sheet to remove the timing mismatch, and a Streamlit dashboard where every figure links to the filing it came from.
 
-Further improvements include trailing twelve-month earnings and the most recent quarter's balance sheet to remove the timing mismatch, fully diluted share counts using the treasury stock method, a table of manual adjustments for one-off items like Microsoft's OpenAI gains, and a separate valuation module for banks based on P/B and ROE. Company-specific extension tags aren't available through the SEC's companyfacts API; filling those gaps would require parsing full XBRL filings.
+Further improvements include fully diluted share counts using the treasury stock method, a table of manual adjustments for one-off items like Microsoft's OpenAI gains, high-yield spread series so synthetic ratings below BBB− can be priced, and a separate valuation module for banks based on P/B and ROE. Company-specific extension tags aren't available through the SEC's companyfacts API; filling those gaps would require parsing full XBRL filings.
 
 ## Tech stack
 
-Python, requests, pandas, SQLite, yfinance and pytest.
+Python, requests, pandas, SQLite, yfinance, FRED and pytest.
 
 ## Disclaimer
 
-This project is for education and research and is not investment advice. Data comes from SEC EDGAR and from Yahoo Finance through the unofficial yfinance library, and may contain errors.
+This project is for education and research and is not investment advice. Data comes from SEC EDGAR, FRED, and Yahoo Finance through the unofficial yfinance library, and may contain errors.
 
 ## Author
 
