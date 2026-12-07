@@ -18,9 +18,11 @@ import pandas as pd
 import db
 import market_data
 from assumption_files import ASSUMPTIONS_DIR, find_assumptions, template_path
-from dcf import (MARGINAL_TAX_RATE, DCFInputs, calculate_wacc, fallback_tax_rate, growth_path,
-                 historical_references, implied_growth, sanity_checks, sensitivity,
-                 synthetic_rating, validate_assumptions, value)
+
+from dcf import (IMPLIED_GROWTH_RANGE, IMPLIED_MARGIN_RANGE, MARGINAL_TAX_RATE, DCFInputs,
+                 calculate_wacc, fallback_tax_rate, growth_margin_grid, growth_path,
+                 historical_references, reverse_dcf, sanity_checks, sensitivity, synthetic_rating,
+                 validate_assumptions, value)
 from metrics import (NON_OPERATING_LABELS, add_derived_metrics, balance_sheet_bridge, is_financial,
                      non_operating_investments)
 from sec_data import METRIC_TAGS
@@ -61,6 +63,17 @@ def use_or_history(assumed, historical, key, path):
     if math.isnan(historical):
         sys.exit(f"Not enough history to estimate {key}. Set it in {path} instead.")
     return historical, "3-year historical average"
+
+
+def grid_axis(center, others, pad, steps, max_count=9):
+    """Points center + k x step covering the other values (plus pad), with at most max_count points."""
+    points = [center, *[x for x in others if x is not None]]
+    for step in steps:
+        low = math.floor((min(points) - pad - center) / step)
+        high = math.ceil((max(points) + pad - center) / step)
+        if high - low + 1 <= max_count:
+            break
+    return [center + k * step for k in range(low, high + 1)]
 
 
 # ---------- Load assumptions and data ----------
@@ -339,14 +352,55 @@ if roic_follows_wacc:
 else:
     print(f"  Return on new capital fixed at {pct(terminal_roic)} in every row (set in assumptions file).")
 
-implied = implied_growth(inputs, price["close"])
-print("\nReverse DCF")
-if implied is None:
-    print("  The implied growth rate is outside the range searched (-50% to +100% a year).")
-else:
-    print(f"  To justify {price['close']:.2f} USD, revenue would need to grow about {implied:.1%} a year "
-          f"for {a['horizon_years']} years,")
-    print("  keeping your margin, reinvestment and terminal assumptions.")
+# ---------- Reverse DCF: what the price implies, one assumption at a time ----------
+target = price["close"]
+years = a["horizon_years"]
+assumed_growth = sum(inputs.growth_rates) / len(inputs.growth_rates)
+reverse = {
+    "growth": reverse_dcf(inputs, target, "growth"),
+    "margin": reverse_dcf(inputs, target, "margin"),
+    "roic": reverse_dcf(inputs, target, "roic"),
+    "wacc": reverse_dcf(inputs, target, "wacc", roic_follows_wacc),
+}
+implied = {key: r["implied"] for key, r in reverse.items()}
+rows = [
+    ("growth", f"Revenue growth, constant for {years} years",
+     f"assumed path averages {pct(assumed_growth)}"),
+    ("margin", "Target EBIT margin", f"assumed {pct(inputs.ebit_margin_target)}"),
+    ("roic", "Return on new capital, terminal",
+     f"assumed {pct(terminal_roic)} ({basis}), {roic_source}"),
+    ("wacc", "WACC", f"assumed {pct(w['wacc'])}"
+     + ("; return on new capital moves with it" if roic_follows_wacc else "")),
+]
+range_labels = {"roic": "just above terminal growth", "wacc": "just above terminal growth"}
+print(f"\nReverse DCF: what a price of {target:.2f} USD implies, changing one assumption at a time")
+print("  (everything else as in the assumptions file)")
+for key, label, assumed_text in rows:
+    r = reverse[key]
+    if r["implied"] is not None:
+        print(f"  {label:<38}{pct(r['implied']):>7}   {assumed_text}")
+        continue
+    searched = f"{range_labels.get(key, f'{r["low"]:.0%}')} to {r['high']:,.0%}"
+    side = "above" if max(r["value_at_low"], r["value_at_high"]) < target else "below"
+    print(f"  {label:<38}{'none':>7}   the price is {side} every value from {searched}; {assumed_text}")
+
+# Growth columns on whole percents, margin rows centred on the assumed target.
+growth_axis = [g for g in grid_axis(round(assumed_growth, 2), [implied["growth"]], 0.03,
+                                    (0.01, 0.02, 0.025, 0.05, 0.10))
+               if IMPLIED_GROWTH_RANGE[0] <= g <= IMPLIED_GROWTH_RANGE[1]]
+margin_axis = [m for m in grid_axis(inputs.ebit_margin_target, [implied["margin"]], 0.05,
+                                    (0.025, 0.05, 0.10))
+               if IMPLIED_MARGIN_RANGE[0] <= m <= IMPLIED_MARGIN_RANGE[1]]
+grid = growth_margin_grid(inputs, growth_axis, margin_axis)
+cells = grid.map(lambda x: "n/a" if math.isnan(x) else f"{x:,.0f}" + ("*" if x >= target else " "))
+cells.index = [f"margin {m:.1%}" + (" (file)" if math.isclose(m, inputs.ebit_margin_target) else "")
+               for m in grid.index]
+cells.columns = [f"g {g:.0%}" if math.isclose(g * 100, round(g * 100)) else f"g {g:.1%}"
+                 for g in grid.columns]
+print("\nValue per share (USD): constant revenue growth across, target EBIT margin down the side")
+print(cells.to_string())
+print(f"  * at or above the price of {target:.2f} USD. Growth is constant over the forecast, as in the")
+print(f"    reverse DCF (the assumed path averages {pct(assumed_growth)}); everything else as in the file.")
 
 warnings = sanity_checks(inputs, result, risk_free, historical_tax_rate)
 if missing:

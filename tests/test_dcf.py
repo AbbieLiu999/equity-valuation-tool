@@ -383,3 +383,59 @@ def test_non_operating_investments_add_to_equity_value_one_for_one():
     added = value(make_inputs(net_claims=-20.0 - 15.0))  # what run_dcf.py does with 15 added
     assert math.isclose(added["equity_value"] - base["equity_value"], 15.0)
     assert math.isclose(added["enterprise_value"], base["enterprise_value"])
+
+
+# ---------- Reverse DCF on margin, return on new capital and WACC ----------
+
+def test_solver_works_whether_value_rises_or_falls():
+    from dcf import solve_for_price
+    assert math.isclose(solve_for_price(lambda x: 2 * x - 1, 0, 1), 0.5, abs_tol=1e-9)
+    assert math.isclose(solve_for_price(lambda x: 1 - 2 * x, 0, 1), 0.5, abs_tol=1e-9)
+    assert solve_for_price(lambda x: x + 5, 0, 1) is None  # never reaches zero in the range
+
+
+def test_implied_margin_recovers_the_margin_behind_a_price():
+    from dcf import implied_margin
+    price = value(make_inputs(ebit_margin_target=0.27))["per_share"]
+    assert math.isclose(implied_margin(make_inputs(), price), 0.27, abs_tol=1e-6)
+
+
+def test_implied_terminal_roic_recovers_the_return_behind_a_price():
+    from dcf import implied_terminal_roic
+    price = value(make_inputs(terminal_roic=0.25))["per_share"]
+    assert math.isclose(implied_terminal_roic(make_inputs(), price), 0.25, abs_tol=1e-6)
+
+
+def test_implied_wacc_recovers_the_discount_rate_behind_a_price():
+    from dcf import implied_wacc
+    price = value(make_inputs(wacc=0.08))["per_share"]
+    assert math.isclose(implied_wacc(make_inputs(), price), 0.08, abs_tol=1e-6)
+    # With the return on new capital following WACC, both move together.
+    price = value(make_inputs(wacc=0.08, terminal_roic=0.08))["per_share"]
+    assert math.isclose(implied_wacc(make_inputs(terminal_roic=0.09), price, roic_follows_wacc=True),
+                        0.08, abs_tol=1e-6)
+
+
+def test_reverse_dcf_says_which_way_an_unreachable_price_misses():
+    from dcf import IMPLIED_ROIC_MAX, reverse_dcf
+    inputs = make_inputs()
+    result = reverse_dcf(inputs, price=1e6, variable="roic")
+    assert result["implied"] is None
+    assert result["high"] == IMPLIED_ROIC_MAX
+    assert max(result["value_at_low"], result["value_at_high"]) < 1e6  # price above every value
+    # When ROIC follows WACC, growth adds no value, so even a WACC just above terminal growth
+    # gives a finite value and a high enough price can't be reached.
+    result = reverse_dcf(inputs, price=1e6, variable="wacc", roic_follows_wacc=True)
+    assert result["implied"] is None and result["value_at_low"] < 1e6
+    with pytest.raises(ValueError, match="unknown"):
+        reverse_dcf(inputs, price=10, variable="beta")
+
+
+def test_growth_margin_grid_matches_single_runs_and_rises_on_both_axes():
+    from dcf import growth_margin_grid
+    inputs = make_inputs()
+    grid = growth_margin_grid(inputs, [0.0, 0.05, 0.10], [0.15, 0.20, 0.25])
+    expected = value(replace(inputs, growth_rates=[0.05] * 3, ebit_margin_target=0.20))["per_share"]
+    assert math.isclose(grid.loc[0.20, 0.05], expected)
+    assert (grid.diff(axis=1).iloc[:, 1:] > 0).all().all()  # higher growth, higher value
+    assert (grid.diff(axis=0).iloc[1:] > 0).all().all()     # higher margin, higher value

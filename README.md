@@ -33,7 +33,7 @@ Every section of the file also has a `source` line for writing down why a number
 - **R&D capitalization.** As an option, R&D is treated as an investment amortized over `rnd_life` years (Damodaran's approach). This moves it out of operating costs into reinvestment, leaving free cash flow unchanged but showing the real return on capital for research-heavy companies.
 - **ROIC history, operating and financing views.** `roic.py` shows ROIC as reported and with R&D capitalized, plus the return and sales-to-capital on new capital over five years, the reference figures for setting `terminal_roic` and `sales_to_capital`. `roic.py --history` breaks it down year by year and compares operating invested capital (working capital + PP&E + goodwill and intangibles) with the financing view (debt + equity − cash and securities), and shows the gap between them. It also checks that the R&D history is long enough and has no gaps.
 - **Sensitivity analysis.** Value per share over a grid of WACC and terminal growth. When `terminal_roic` defaults to WACC, each row's return on new capital follows that row's WACC; when you set it, it stays fixed. A line under the table says which.
-- **Reverse DCF.** The constant revenue growth over the forecast that would justify the current share price, holding every other assumption.
+- **Reverse DCF.** What the current share price implies for four assumptions, each solved on its own with the others held at the file's values: constant revenue growth over the forecast, the target EBIT margin, the return on new capital after the forecast and WACC. When no value in the searched range reaches the price, the output says whether the price is above or below every value in that range. A growth × margin table shows value per share for each combination and marks those at or above the price.
 - **Sanity checks.** Warnings for assumptions that are allowed but worth a second look: return on new capital above WACC forever, terminal growth above the risk-free rate, a terminal value above 85% of enterprise value, capex below D&A while revenue grows, a historical tax rate outside 0% to 40%, and balance sheet items counted as 0 because they weren't reported.
 
 ## Example output
@@ -83,9 +83,23 @@ WACC 9.6%     180    192    207    226    251
 WACC 10.6%    152    161    170    182    196
   Return on new capital fixed at 37.0% in every row (set in assumptions file).
 
-Reverse DCF
-  To justify 346.69 USD, revenue would need to grow about 17.4% a year for 5 years,    <-- read this first
-  keeping your margin, reinvestment and terminal assumptions.
+Reverse DCF: what a price of 346.69 USD implies, changing one assumption at a time    <-- read this first
+  (everything else as in the assumptions file)
+  Revenue growth, constant for 5 years    17.4%   assumed path averages 5.5%
+  Target EBIT margin                      58.3%   assumed 33.0%
+  Return on new capital, terminal          none   the price is above every value from just above terminal growth to 1,000%; ...
+  WACC                                     7.8%   assumed 9.6%
+
+Value per share (USD): constant revenue growth across, target EBIT margin down the side
+                     g 0%  g 5% g 10% g 15% g 20% g 25%
+margin 28.0%         140   176   220   272   334   408*
+margin 33.0% (file)  161   203   253   314   385*  470*
+margin 38.0%         183   230   287   355*  437*  533*
+margin 48.0%         225   284   354*  439*  539*  658*
+margin 58.0%         268   337   422*  522*  642*  784*
+...
+  * at or above the price of 346.69 USD. Growth is constant over the forecast, as in the
+    reverse DCF (the assumed path averages 5.5%); everything else as in the file.
 
 Checks
   - Return on new capital (37%) stays above WACC (9.6%) forever, which assumes a lasting
@@ -93,7 +107,7 @@ Checks
   - Terminal growth (5.20%) is above the risk-free rate (5.08%). Few companies can outgrow the economy forever.
 ```
 
-**The reverse DCF line shows what the current price implies.** Instead of asking what Apple is worth under these assumptions, it asks what you would have to believe to pay today's price: keeping the 33% margin, the reinvestment rate and the terminal assumptions, revenue would need to grow about 17.4% a year for five years, against the 7% and 5% in the file. That gap is usually a more useful thing to argue about than the −40% headline, because it turns the valuation into a single question about growth that can be checked against guidance and history.
+**The reverse DCF shows what the current price implies.** Instead of asking what Apple is worth under these assumptions, it asks what you would have to believe to pay today's price, one assumption at a time: revenue growth of about 17.4% a year for five years instead of an average of 5.5%, or a 58% EBIT margin instead of 33%, or a WACC of 7.8% instead of 9.6%. No return on new capital closes the gap on its own, even 1,000%. The table combines the two operating levers: at the file's 33% margin the price needs growth between 15% and 20%, and at 10% growth it needs a margin of about 48%. These gaps are usually more useful to argue about than the −40% headline, because they turn the valuation into a few specific questions that can be checked against guidance and history.
 
 ## Quick start
 

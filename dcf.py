@@ -356,29 +356,116 @@ def sensitivity(inputs, steps=(-0.01, -0.005, 0.0, 0.005, 0.01), roic_follows_wa
     return pd.DataFrame.from_dict(table, orient="index")
 
 
-def implied_growth(inputs, price, low=-0.5, high=1.0, iterations=100):
-    """Reverse DCF: the constant yearly revenue growth that makes value per share equal the price.
+def solve_for_price(gap, low, high, iterations=100):
+    """Find where gap(x) = 0 between low and high by bisection, or None if it doesn't cross zero.
 
-    Margins, reinvestment and the terminal value keep their assumed values.
-    Uses bisection: value rises with growth (as long as new capital earns more than
-    WACC), so we keep halving the interval that contains the answer.
-    Returns None if the answer is outside [low, high].
+    gap must move one way only (up or down) over the range, which holds for each of the
+    reverse DCF variables below. Works whether value rises or falls with x.
     """
-    years = len(inputs.growth_rates)
-
-    def gap(rate):
-        trial = replace(inputs, growth_rates=[rate] * years)
-        return value(trial)["per_share"] - price
-
-    if gap(low) > 0 or gap(high) < 0:
-        return None
+    gap_low, gap_high = gap(low), gap(high)
+    if gap_low == 0:
+        return low
+    if gap_high == 0:
+        return high
+    if (gap_low > 0) == (gap_high > 0):
+        return None  # the price is outside what this range can produce
     for _ in range(iterations):
         middle = (low + high) / 2
-        if gap(middle) < 0:
-            low = middle
+        gap_middle = gap(middle)
+        if (gap_middle > 0) == (gap_low > 0):
+            low, gap_low = middle, gap_middle
         else:
             high = middle
     return (low + high) / 2
+
+
+# Search ranges for the reverse DCF. The return on new capital and WACC must stay above
+# terminal growth, so their searches start just above it.
+IMPLIED_GROWTH_RANGE = (-0.5, 1.0)
+IMPLIED_MARGIN_RANGE = (-0.5, 0.95)
+IMPLIED_ROIC_MAX = 10.0   # 1,000%: close to the limit where growth needs no reinvestment
+IMPLIED_WACC_MAX = 0.30
+ABOVE_GROWTH = 1e-4
+
+
+def reverse_dcf(inputs, price, variable, roic_follows_wacc=False):
+    """Reverse DCF for one variable, with every other assumption as given.
+
+    variable: "growth" (constant yearly revenue growth over the forecast), "margin" (target
+    EBIT margin), "roic" (return on new capital after the forecast) or "wacc".
+    roic_follows_wacc: for "wacc", move the return on new capital with it, for when
+    terminal_roic defaulted to WACC (as in the sensitivity table).
+    Returns a dict: implied (None if the price can't be reached in the range searched), low and
+    high (the range), and value_at_low / value_at_high (value per share at each end), which
+    show which way the price falls outside the range.
+    """
+    years = len(inputs.growth_rates)
+    floor = inputs.terminal_growth + ABOVE_GROWTH
+    if variable == "growth":
+        (low, high), change = IMPLIED_GROWTH_RANGE, lambda x: {"growth_rates": [x] * years}
+    elif variable == "margin":
+        (low, high), change = IMPLIED_MARGIN_RANGE, lambda x: {"ebit_margin_target": x}
+    elif variable == "roic":
+        low, high = max(inputs.terminal_growth, 0.0) + ABOVE_GROWTH, IMPLIED_ROIC_MAX
+        change = lambda x: {"terminal_roic": x}
+    elif variable == "wacc":
+        low, high = floor, IMPLIED_WACC_MAX
+        change = ((lambda x: {"wacc": x, "terminal_roic": x}) if roic_follows_wacc
+                  else (lambda x: {"wacc": x}))
+    else:
+        raise ValueError(f"unknown reverse DCF variable: {variable}")
+
+    def per_share(x):
+        return value(replace(inputs, **change(x)))["per_share"]
+
+    return {
+        "implied": solve_for_price(lambda x: per_share(x) - price, low, high),
+        "low": low,
+        "high": high,
+        "value_at_low": per_share(low),
+        "value_at_high": per_share(high),
+    }
+
+
+def implied_growth(inputs, price):
+    """Reverse DCF: the constant yearly revenue growth that makes value per share equal the price.
+
+    Margins, reinvestment and the terminal value keep their assumed values.
+    Returns None if the answer is outside IMPLIED_GROWTH_RANGE.
+    """
+    return reverse_dcf(inputs, price, "growth")["implied"]
+
+
+def implied_margin(inputs, price):
+    """Reverse DCF: the target EBIT margin (reached in the final forecast year) that justifies the price."""
+    return reverse_dcf(inputs, price, "margin")["implied"]
+
+
+def implied_terminal_roic(inputs, price):
+    """Reverse DCF: the return on new capital after the forecast that justifies the price."""
+    return reverse_dcf(inputs, price, "roic")["implied"]
+
+
+def implied_wacc(inputs, price, roic_follows_wacc=False):
+    """Reverse DCF: the discount rate that makes value per share equal the price."""
+    return reverse_dcf(inputs, price, "wacc", roic_follows_wacc)["implied"]
+
+
+def growth_margin_grid(inputs, growth_rates, margins):
+    """Value per share for constant yearly revenue growth (columns) and target EBIT margin (rows).
+
+    Growth is constant over the forecast, as in implied_growth(); everything else is as assumed.
+    """
+    years = len(inputs.growth_rates)
+    table = {
+        margin: {
+            growth: value(replace(inputs, growth_rates=[growth] * years,
+                                  ebit_margin_target=margin))["per_share"]
+            for growth in growth_rates
+        }
+        for margin in margins
+    }
+    return pd.DataFrame.from_dict(table, orient="index")
 
 
 def calculate_wacc(risk_free_rate, beta, equity_risk_premium, pretax_cost_of_debt,
