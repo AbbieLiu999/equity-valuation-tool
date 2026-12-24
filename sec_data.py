@@ -11,6 +11,7 @@ def sec_headers():
         raise SystemExit('Set SEC_USER_AGENT first, e.g. export SEC_USER_AGENT="Your Name you@example.com"')
     return {"User-Agent": user_agent}
 
+
 # Each metric maps to a list of XBRL tags, in priority order.
 # Companies use different tags, and sometimes switch tags over the years.
 METRIC_TAGS = {
