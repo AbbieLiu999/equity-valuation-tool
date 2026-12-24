@@ -90,6 +90,8 @@ Downloading and analyzing are separate: analysis reads only from a local SQLite 
 
 Figures were validated against Apple's reported FY2026 results, and every difference from Yahoo Finance's multiples is explained by price date or definition (for example, Yahoo excludes long-term securities from cash).
 
+Full details, including every assumption rule, data cleaning, validation and more case studies, are in [docs/METHODOLOGY.md](docs/METHODOLOGY.md).
+
 ## Roadmap
 
 - Trailing twelve-month earnings and latest-quarter balance sheet
