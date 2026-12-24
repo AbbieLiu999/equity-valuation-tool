@@ -5,9 +5,11 @@ import os
 import requests
 
 # SEC requires contact info: set SEC_USER_AGENT to "Your Name your@email.com".
-HEADERS = {"User-Agent": os.environ.get("SEC_USER_AGENT", "")}
-if not HEADERS{"User-Agent"]:
-    raise SystemExit('Set SEC_USER_AGENT first, e.g. export SEC_USER_AGENT = "Your Name you@example.com"')
+def sec_headers():
+    user_agent = os.environ.get("SEC_USER_AGENT")
+    if not user_agent:
+        raise SystemExit('Set SEC_USER_AGENT first, e.g. export SEC_USER_AGENT="Your Name you@example.com"')
+    return {"User-Agent": user_agent}
 
 # Each metric maps to a list of XBRL tags, in priority order.
 # Companies use different tags, and sometimes switch tags over the years.
@@ -84,7 +86,7 @@ METRIC_TAGS = {
 def get_cik(ticker):
     """Look up a company's 10-digit CIK from its stock ticker."""
     url = "https://www.sec.gov/files/company_tickers.json"
-    response = requests.get(url, headers=HEADERS, timeout=30)
+    response = requests.get(url, headers=sec_headers(), timeout=30)
     response.raise_for_status()
     for company in response.json().values():
         if company["ticker"] == ticker.upper():
@@ -95,7 +97,7 @@ def get_cik(ticker):
 def get_company_info(ticker, cik):
     """Get basic company details: name, industry (SIC code), fiscal year end."""
     url = f"https://data.sec.gov/submissions/CIK{cik}.json"
-    response = requests.get(url, headers=HEADERS, timeout=30)
+    response = requests.get(url, headers=sec_headers(), timeout=30)
     response.raise_for_status()
     data = response.json()
     return {
@@ -111,7 +113,7 @@ def get_company_info(ticker, cik):
 def get_company_facts(cik):
     """Download all XBRL financial facts the company has filed."""
     url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
-    response = requests.get(url, headers=HEADERS, timeout=30)
+    response = requests.get(url, headers=sec_headers(), timeout=30)
     response.raise_for_status()
     return response.json()
 
