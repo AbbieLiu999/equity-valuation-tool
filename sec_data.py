@@ -1,10 +1,13 @@
 """Fetch and clean annual financial data from SEC EDGAR."""
 from datetime import date
 
+import os
 import requests
 
-# Replace with your own name and email (SEC requires contact info).
-HEADERS = {"User-Agent": "Your Name your.email@example.com"}
+# SEC requires contact info: set SEC_USER_AGENT to "Your Name your@email.com".
+HEADERS = {"User-Agent": os.environ.get("SEC_USER_AGENT", "")}
+if not HEADERS{"User-Agent"]:
+    raise SystemExit('Set SEC_USER_AGENT first, e.g. export SEC_USER_AGENT = "Your Name you@example.com"')
 
 # Each metric maps to a list of XBRL tags, in priority order.
 # Companies use different tags, and sometimes switch tags over the years.
